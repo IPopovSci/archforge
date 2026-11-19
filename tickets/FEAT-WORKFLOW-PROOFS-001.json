@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "FEAT-WORKFLOW-PROOFS-001",
+  "intent": "Exercise Archforge's FULL lifecycle through its public entry points so locally correct gates compose into a usable workflow.",
+  "components": [
+    "harness",
+    "scripts.demo",
+    "scripts.doc_catalog"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "REQ-FLOW-TRACKED": "A versioned ticket from a clean baseline compiles, gains its linked acceptance file in a separate attempt, and passes within ordinary approved scope. Generated catalog freshness and content protection still apply. A test file alone cannot establish verified status.",
+    "REQ-FLOW-API": "A change removing an explicit public re-export promotes the actual diff to FULL. A public interface change fails verification without approval and passes with a matching reviewed delta.",
+    "REQ-FLOW-RESUME": "A fresh client can recover the contract digest, baseline, verified candidate and final review verdict from durable evidence. A verdict for a previous candidate cannot close the current one.",
+    "REQ-FLOW-DEMO": "The deterministic shipped demo completes its expected red case, green case, forbidden dependency and scope rejection with the current default checks enabled. The normal test suite exercises these outcomes using disposable repositories."
+  },
+  "unknowns": []
+}

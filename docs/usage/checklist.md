@@ -13,6 +13,8 @@ The live artifacts are in `.harness/live/6fd4c3c3dc134e1da2b7018022b5bc9b/`. Com
 
 ## Open before general-purpose use
 
+The [design review handoff](design-review-handoff.md) lists the five follow-up tickets, their regression cases and the suggested repair order.
+
 - [x] Use one harness for the compiler, server, engineering scripts and fixture. Trail retrieves the compiler definition. Tach rejects a reverse dependency from the compiler to the server.
 - [x] Compile and verify a synthetic new tool component against a reviewed policy. Exercise a public-signature change with and without approval, including rejection of policy drift.
 - [ ] Verify normal interactive use on a second checkout, including starting with unrelated uncommitted user work. Compilation currently requires a clean tree.

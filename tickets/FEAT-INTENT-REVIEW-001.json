@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "FEAT-INTENT-REVIEW-001",
+  "intent": "Use the existing architect review to challenge FULL intent before an engineer starts work.",
+  "components": [
+    "harness",
+    "scripts.live_fixture"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "REQ-INTENT-QUESTIONS": "The FULL review identifies the affected caller or user, an existing behavior to preserve, and a plausible implementation that would satisfy an incomplete reading of the request.",
+    "REQ-INTENT-EXAMPLE": "The approved intent includes a requirement-linked example or constraint that distinguishes that implementation. For staggered poison applications the approved example distinguishes independent expiry from refreshing all active stacks.",
+    "REQ-INTENT-HANDOFF": "A fresh engineer and final reviewer can recover the approved distinction from the compiled task or its bound evidence. Existing FAST and STANDARD entry points retain their current review cost."
+  },
+  "unknowns": []
+}

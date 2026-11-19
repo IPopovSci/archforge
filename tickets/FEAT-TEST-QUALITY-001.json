@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "FEAT-TEST-QUALITY-001",
+  "intent": "Apply Archforge's review and evidence discipline to the test suite itself. Give maintainers a way to judge whether the checks for a critical promise can distinguish correct behavior from a plausible defect.",
+  "components": ["harness"],
+  "actions": ["extend_behavior"],
+  "requirements": {
+    "REQ-QUALITY-IMPACT": "An actual diff that removes a versioned ticket's acceptance file routes to FULL for review of the affected obligation. Adding an ordinary local regression test remains eligible for STANDARD.",
+    "REQ-QUALITY-STRENGTH": "For a selected critical guarantee, run the same acceptance example against a known good case and a plausible wrong implementation in an isolated fixture. Record which requirement and assertion distinguish the two. A defect that survives the example is visible as a gap.",
+    "REQ-QUALITY-SHARED": "Review the blast radius of a change to shared test setup, collection or evidence parsing. Exercise a fixture where the test process succeeds but a required case disappears. The reviewer can identify the missing obligation.",
+    "REQ-QUALITY-REUSE": "Document which existing routing, Trail, pytest, Ruff and verifier capabilities cover suite changes and demonstrate the review through the ordinary Archforge workflow. Start with critical claims and a small synthetic fixture."
+  },
+  "unknowns": []
+}

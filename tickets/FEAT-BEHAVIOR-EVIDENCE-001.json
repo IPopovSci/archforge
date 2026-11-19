@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "FEAT-BEHAVIOR-EVIDENCE-001",
+  "intent": "Let a reviewer distinguish a demonstrated defect repair from preserved behavior using the same approved observation on baseline and candidate.",
+  "components": [
+    "harness",
+    "scripts.demo",
+    "scripts.live_fixture"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "REQ-EVIDENCE-REPAIR": "For a reproducible fix, record the baseline and candidate revisions, requirement, stable test identity, identity of the acceptance example and its result on each. Show the expected baseline assertion failure and the passing candidate observation.",
+    "REQ-EVIDENCE-CAUSE": "A baseline suite exit caused only by an unrelated test, collection failure or skipped example cannot establish the requested defect. Changed examples across revisions cannot establish a repair.",
+    "REQ-EVIDENCE-INVARIANT": "A behavior-preserving change can demonstrate the same approved invariant passing on both revisions. The reviewer can distinguish that claim from a reproduced fix.",
+    "REQ-EVIDENCE-IDENTITY": "A receipt referencing a passing class-based pytest node resolves to that exact collected node. Missing or failing linked nodes remain visible verification failures."
+  },
+  "unknowns": []
+}

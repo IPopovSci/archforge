@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "FEAT-LANGUAGE-ADAPTER-001",
+  "intent": "Demonstrate the boundary between Archforge's language-neutral contract lifecycle and project-specific component and evidence adapters.",
+  "components": [
+    "harness"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "REQ-ADAPTER-CATALOG": "A minimal synthetic non-Python project can declare an owned native source component, resolve it in the catalog, and compile an ordinary FULL ticket against it without a surrogate Python module or Tach policy.",
+    "REQ-ADAPTER-SURFACE": "The same change-review workflow recognizes a public surface change reported by the project's adapter and requires a matching approval.",
+    "REQ-ADAPTER-EVIDENCE": "An adapter check reports a stable native acceptance case linked to a requirement. Passing, failing and absent cases have the same verification semantics as Python cases without requiring pytest in the target project.",
+    "REQ-ADAPTER-COMPAT": "The second-language example and the existing Python project use the same scope, revision, review and evidence lifecycle. Existing supported Python tickets continue to compile, and their checks retain their meaning."
+  },
+  "unknowns": []
+}

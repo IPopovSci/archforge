@@ -1,0 +1,25 @@
+# Archforge design review handoff
+
+Start with the normal pytest suite. The review added executable failures at baseline `1fc3d7c`. They belong to the next implementation cycle. On Windows, run the focused file from the repository root with:
+
+```powershell
+.\.venv\Scripts\python -m pytest -q tests/test_design_regressions.py
+```
+
+| Suggested order | Ticket | First evidence to examine |
+|---|---|---|
+| 1 | [FULL workflow proofs](../../tickets/FEAT-WORKFLOW-PROOFS-001.json) | The tracked-ticket case passes its acceptance test and fails the documentation gate. Adding the acceptance file changes the generated catalog outside approved scope. The catalog also labels an unexecuted failing file as verified. The explicit Python re-export case exercises the public interface digest. |
+| 2 | [Behavioral evidence](../../tickets/FEAT-BEHAVIOR-EVIDENCE-001.json) | A class-based pytest case passes but loses its node ID in the receipt. The live fixture also requests implementation when every linked baseline example passed and an unrelated test failed. |
+| 3 | [FULL intent review](../../tickets/FEAT-INTENT-REVIEW-001.json) | The staggered-expiry example rejects a timer-refresh implementation that passes the additive example. Carry this distinction from the architect's review to the engineer and final reviewer. |
+| 4 | [Language adapter boundary](../../tickets/FEAT-LANGUAGE-ADAPTER-001.json) | Use one disposable native component and one native acceptance case. Exercise ownership, public surface, checks and requirement links through the shared lifecycle. Select the adapter interface during architecture review. |
+| 5 | [Test suite quality](../../tickets/FEAT-TEST-QUALITY-001.json) | Deleting a versioned ticket's acceptance file currently receives the same STANDARD diff profile as adding an ordinary regression. Exercise both cases and use the staggered-expiry example as a first check of test strength. |
+
+The passing new-module case verifies a reviewed addition against a baseline that lacks the module. Keep it green. After the fixes, replay `python scripts/demo.py` from a clean checkout. At the reviewed revision the poison repair passed both linked examples, then failed the stale catalog and Ruff RUF005. The demo stopped before checking the forbidden dependency and out-of-scope change.
+
+Use the ticket requirement IDs for implementation receipts. The shared regression file keeps each new ticket's reserved acceptance path available to the compiler. The six failures span three tickets, and FULL verification runs the entire suite. Plan the landing scope with those failures in view before compiling a repair contract. Each ticket's closure still requires its own evidence. A resumable verdict belongs to the shared workflow, while the persistent OpenCode session remains tracked by ORCH-1.
+
+## How Archforge treats the test suite today
+
+Trail indexes tests, Ruff includes the top-level Python test files, pytest collects the suite, and FULL verification checks requirement-linked results from the candidate. Tests also run real subprocesses and isolated Git repositories. Tach excludes the tests directory. The actual-diff router skips Python tests during its interface check. Within FULL, scope and reviewed file digests already protect existing tests outside ordinary component edits. A standalone test-only change follows a different path.
+
+Treat the suite as maintained software with reviewable obligations. For shared setup or removal of an acceptance case, ask which promises lose evidence. For an important assertion, use one plausible wrong implementation and check that the intended example catches it. The timer-refresh example demonstrates this cheaply. The open design question is how to recognize changes to shared test infrastructure across languages while keeping routine test additions lightweight.
