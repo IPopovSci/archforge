@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-003",
+  "intent": "Continue repairing the language-adapter boundary under a fresh contract, as the external reviewer required: the prior FIX-LANGUAGE-ADAPTER-001 contract exhausted its two permitted repair attempts, and these five findings — a surface digest that sorts declarations without their owning class and omits enums, a bounded edit path that picks checks by policy presence instead of convention composition, a boundary check that rejects the acceptance files the harness itself derives, a catalog that lets metadata stand in for the compiler-derived acceptance file, and a routing ownership resolver that still crashes on type-malformed policies — are defects in the boundary's own requirements, not repairs of the prior contract.",
+  "components": [
+    "harness",
+    "scripts.codex_role",
+    "scripts.doc_catalog",
+    "scripts.godot_boundaries",
+    "scripts.godot_check"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR3-SURFACE": "The surface fingerprint records each declaration's owning class: moving a public member between inner classes flips the digest, and enums are fingerprinted — renaming a named enum member flips it — while function-local renames, private members and body-only edits keep their existing digest behavior.",
+    "REQ-REPAIR3-EDIT": "The bounded edit path composes its checks by convention exactly as a contract composes its default rows: a mixed Python/native project runs both worlds' rows for any edit, so a native edit can no longer be approved with only the Python checks, while Python-only and native-only projects keep their existing rows unchanged.",
+    "REQ-REPAIR3-BOUNDARY": "The GDScript boundary check exempts the tests/ directory — acceptance case files the harness itself derives are evidence, not project source — so a routine edit still passes after a project's first ticket has landed its native acceptance file.",
+    "REQ-REPAIR3-CATALOG": "The generated catalog checks the exact acceptance path the compiler derives from a ticket's components: metadata files like a .uid sidecar cannot mark a ticket covered or be named as its acceptance file.",
+    "REQ-REPAIR3-ROUTE": "Routing ownership never crashes on type-malformed policies: a components table that is not a table and a numeric module path each leave their policy's sources unowned and route FULL."
+  },
+  "unknowns": []
+}
