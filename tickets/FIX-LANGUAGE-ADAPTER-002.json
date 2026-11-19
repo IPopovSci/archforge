@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-002",
+  "intent": "Repair the five findings from the second external review round of the language-adapter boundary — the last repair attempt this contract allows. The public-surface fingerprint must cover inner-class members and every declaration form the language actually has, the bounded engineer path must carry native files it routes as STANDARD, routing must apply the catalog's own module-path validation so the two never disagree about ownership, shared test configuration under tests/ must stop routing as routine test work, and the generated catalog must derive a ticket's acceptance file per language instead of hard-coding the Python suffix.",
+  "components": [
+    "harness",
+    "scripts.codex_role",
+    "scripts.doc_catalog",
+    "scripts.godot_check"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR2-SURFACE": "The GDScript surface fingerprint covers what the language actually declares at class scope, inside inner classes and in every top-level form: a parameter change on a public inner-class method flips the digest, a renamed public static var flips it, a change to a quoted default value flips it, and a function-local variable rename still does not.",
+    "REQ-REPAIR2-EDIT": "The bounded engineer path is language-aware: an owned native file that routes STANDARD edits through --edit-file in a clean linked worktree — ownership resolved through the same conventions as routing, the surface comparison dispatched by extension, the checks drawn from the project's conventions — and a proposed native signature change is rejected as requiring FULL review.",
+    "REQ-REPAIR2-OWNED": "Routing applies the catalog's module-path validation to convention components: a component mapped to a file outside its declared module path is unowned and routes FULL, while a valid row routes STANDARD exactly as before, and routing never crashes on a policy it cannot read.",
+    "REQ-REPAIR2-TESTCFG": "Shared test configuration under tests/ routes FULL: a pytest.ini inside tests/ demands review, while test source files of every managed language stay on the routine path.",
+    "REQ-REPAIR2-CATALOG": "The generated catalog derives a ticket's acceptance file per language: a ticket verified against tests/test_<id>.gd shows that native acceptance file and is covered, and a ticket with no acceptance file stays open with the Python-derived name."
+  },
+  "unknowns": []
+}
