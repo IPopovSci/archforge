@@ -144,6 +144,51 @@ test proves scoping, exit propagation and fail-closed behavior without the
 real tool.
 
 
+## The language-adapter boundary
+
+`FEAT-LANGUAGE-ADAPTER-001` closes the loop: a non-Python project now runs
+the same compile → review → verify lifecycle as the Python repository,
+through four language-neutral seams in `harness.py`. Every GDScript-specific
+rule stays in this adapter script; the core never parses GDScript, gains no
+new dependency, and keeps the same ticket, receipt and review schemas.
+
+- **Ownership.** A project's `godot.toml` may declare a `[components]` table
+  mapping harness component names to native source files, for example
+  `"game.stats" = "fixture/godot/stats.gd"`. A declared file must exist and
+  sit inside one of the policy's `[[modules]]` paths; the catalog then
+  resolves the component exactly like a Tach module, with the Trail graph
+  (GDScript indexing above) as observed evidence. A root with neither
+  `tach.toml` nor a language policy fails closed. A ticket whose components
+  all resolve to one native extension gets a native acceptance case file
+  (`test_<id>.gd`) instead of `test_<id>.py`.
+- **Public surface.** `python harness.py api-digest <file>` dispatches by
+  extension: Python through the AST digest, `.gd` through
+  `scripts/godot_check.py surface` — a fingerprint over `class_name`,
+  `extends`, `func`, `signal` and public `var`/`const` declaration lines,
+  with bodies, comments and `_`-prefixed members ignored and the same bias
+  toward review on unusual lines. Verification reports an unapproved native
+  surface change with the same problem a Python one gets, and a reviewed
+  delta approves it with the adapter's digest.
+- **Evidence.** The registered `godot_cases` row runs the project's declared
+  case command — the policy's `[cases]` table with a `{report}` placeholder —
+  validates the shared case report it must write
+  (`{"cases": [{"id": ..., "status": "passed|failed|skipped"}]}`), and exits
+  nonzero when the runner fails, a case fails, or the report is missing or
+  malformed. Verification folds that report into the same structures as the
+  pytest junit, so a receipt's requirement links resolve native case ids
+  (`test_<id>.gd::case_name`) with identical passing, failing and absent
+  semantics — no pytest in the target project. The row rides the
+  `godot.toml` convention by default, alongside `gdlint`.
+- **Compatibility.** Default checks compose by convention: a Tach policy
+  brings the Python rows (unchanged for every existing repository), a
+  `godot.toml` brings the Godot rows, and a project carrying both runs both
+  worlds' gates.
+
+A real project declares its own runner in `[cases]`; the headless selftest
+below composed through `godot_check.py selftest` is the natural candidate,
+with the two-step import pass kept in the project's own script. The adapter
+stays generic.
+
 ## Headless Godot checks
 
 `scripts/godot_check.py` runs a command and reports `{"exit", "output"}` —
@@ -170,9 +215,11 @@ own check script; the adapter stays generic.
 ## What is deliberately not done yet
 
 - The check registry is generalized and the `gdlint` row rides the root
-  `godot.toml` convention by default (LINT-GD-1); the Godot boundary gate
-  stays ticket-declared, and wiring the headless selftest into compiled
-  contracts still needs its own reviewed ticket.
+  `godot.toml` convention by default (LINT-GD-1); the `godot_cases` evidence
+  row rides the same convention (FEAT-LANGUAGE-ADAPTER-001), the Godot
+  boundary gate stays ticket-declared, and composing a real project's
+  headless selftest into its own `[cases]` command still needs that
+  project-side script.
 - Multi-ticket dependency plans: `FEAT-DAG-001`.
 - The OpenCode side of the paired benchmark: `BENCH-OPENCODE-001`.
 - Local GPU decision models: `FEAT-DECIDE-LOCAL-001`.

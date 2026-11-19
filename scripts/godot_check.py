@@ -18,10 +18,29 @@ scopes GDScript files through the root ``godot.toml`` boundary policy, fails
 closed when gdlint is not on PATH, and propagates gdlint's exit code:
 
     python scripts/godot_check.py lint <project> --policy godot.toml
+
+The ``surface`` subcommand is the adapter's public-surface fingerprint for
+FEAT-LANGUAGE-ADAPTER-001: it reads a GDScript file (or stdin) and prints the
+SHA-256 of its public declarations, so a review approves a native interface
+change with the same digest flow Python uses (``harness.py api-digest``
+dispatches here for ``.gd`` files):
+
+    python scripts/godot_check.py surface <file>
+
+The ``cases`` subcommand is the native evidence row: the project's policy
+declares its own case command in ``[cases]`` with a ``{report}`` placeholder;
+the adapter substitutes the harness-controlled report path, runs the command,
+validates the shared case report (``{"cases": [{"id", "status"}]}``), and
+exits nonzero when the runner fails, any case fails, or the report is missing
+or malformed:
+
+    python scripts/godot_check.py cases <project> --policy godot.toml --report <path>
 """
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +48,17 @@ import tomllib
 from pathlib import Path
 
 TAIL = 3000
+
+GD_SURFACE = (
+    re.compile(r"^\s*class_name\b.*", re.MULTILINE),
+    re.compile(r"^\s*extends\b.*", re.MULTILINE),
+    re.compile(r"^\s*(?:static\s+)?func\b.*", re.MULTILINE),
+    re.compile(r"^\s*signal\b.*", re.MULTILINE),
+    re.compile(r"^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:var|const)\b.*",
+               re.MULTILINE),
+)
+GD_COMMENT = re.compile(r"#.*")
+GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal)\s+_")
 
 
 def run_check(command, cwd=None, timeout=120):
@@ -80,6 +110,95 @@ def lint(project, policy="godot.toml"):
     return result["exit"]
 
 
+def surface(source):
+    """SHA-256 over a GDScript file's public surface: class_name, extends,
+    function signatures, signals and public var/const declaration lines,
+    with bodies, comments and private (_-prefixed) members ignored. Mirrors
+    public_api_digest: a stable fingerprint for review approval, with the
+    same deliberate bias toward review on unusual lines."""
+    text = "\n".join(GD_COMMENT.sub("", line) for line in source.splitlines())
+    entries = set()
+    for pattern in GD_SURFACE:
+        entries.update(match.group(0).strip() for match in pattern.finditer(text))
+    payload = json.dumps(sorted(entry for entry in entries
+                                if not GD_PRIVATE.search(entry)))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def cases(project, policy="godot.toml", report=None):
+    """Run the project's declared native case command and collect its shared
+    case report (FEAT-LANGUAGE-ADAPTER-001). The policy's ``[cases]`` table
+    declares the command with a ``{report}`` placeholder; the adapter
+    substitutes the harness-controlled report path, runs the command in the
+    project, validates the report shape, and exits nonzero when the runner
+    fails, any case fails, or the report is missing or malformed — fail
+    closed, exactly like a pytest run that wrote no report."""
+    policy_path = Path(policy)
+    if not policy_path.is_absolute():
+        policy_path = Path(project) / policy_path
+    if not policy_path.is_file():
+        print(f"[FAIL] policy file {policy} is missing; the root godot.toml "
+              "convention governs the native case gate")
+        return 1
+    if not report:
+        print("[FAIL] the cases gate requires the harness-controlled "
+              "--report path")
+        return 1
+    loaded = tomllib.loads(policy_path.read_text(encoding="utf-8"))
+    declared = loaded.get("cases", {}).get("command")
+    if (not isinstance(declared, list) or not declared
+            or not all(isinstance(part, str) for part in declared)
+            or not any("{report}" in part for part in declared)):
+        print("[FAIL] the policy's [cases] table must declare a command list "
+              "carrying a {report} placeholder")
+        return 1
+    command = [part.replace("{report}", str(report)) for part in declared]
+    resolved = shutil.which(command[0])
+    if resolved:
+        command[0] = resolved
+    result = run_check(command, cwd=project)
+    if result["output"]:
+        print(result["output"])
+    path = Path(report)
+    if not path.is_file():
+        print(f"[FAIL] case report {report} was not written; the declared "
+              "command must write the report at the {report} placeholder")
+        return 1
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    except (OSError, ValueError, TypeError, KeyError):
+        print(f"[FAIL] case report {report} is not valid JSON with a "
+              "cases list")
+        return 1
+    if not isinstance(rows, list):
+        print(f"[FAIL] case report {report}: 'cases' must be a list")
+        return 1
+    seen, failed = set(), 0
+    for row in rows:
+        if not isinstance(row, dict):
+            print(f"[FAIL] case report {report}: entry {row!r} is not an object")
+            return 1
+        node, status = row.get("id"), row.get("status")
+        if (not isinstance(node, str) or not node
+                or status not in ("passed", "failed", "skipped")):
+            print(f"[FAIL] case report {report}: every entry needs a stable "
+                  f"id and a passed/failed/skipped status, got {row!r}")
+            return 1
+        if node in seen:
+            print(f"[FAIL] case report {report}: duplicate case id {node}")
+            return 1
+        seen.add(node)
+        failed += status != "passed"
+    if result["exit"] != 0:
+        print(f"[FAIL] the declared case command exited {result['exit']}")
+        return 1
+    if failed:
+        print(f"[FAIL] {failed} native case(s) failed")
+        return 1
+    print(f"[OK] {len(rows)} native case(s) observed, all passed")
+    return 0
+
+
 def compose_selftest(project, godot=None):
     """Build the headless selftest command for a Godot project."""
     binary = godot or os.environ.get("GODOT_BIN") or "godot"
@@ -101,11 +220,24 @@ def main(argv=None):
     lint_p = sub.add_parser("lint")
     lint_p.add_argument("project")
     lint_p.add_argument("--policy", default="godot.toml")
+    case_p = sub.add_parser("cases")
+    case_p.add_argument("project")
+    case_p.add_argument("--policy", default="godot.toml")
+    case_p.add_argument("--report", required=True)
+    surf_p = sub.add_parser("surface")
+    surf_p.add_argument("file", nargs="?")
     args = parser.parse_args(argv)
     if args.op == "selftest":
         command = compose_selftest(args.project, args.godot)
     elif args.op == "lint":
         return lint(args.project, args.policy)
+    elif args.op == "cases":
+        return cases(args.project, args.policy, args.report)
+    elif args.op == "surface":
+        source = (Path(args.file).read_text(encoding="utf-8") if args.file
+                  else sys.stdin.read())
+        print(surface(source))
+        return 0
     else:
         command = list(args.command)
         if command and command[0] == "--":

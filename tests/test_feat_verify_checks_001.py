@@ -16,12 +16,16 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_registry_defines_pluggable_named_checks():
     commands = h.check_commands(Path("report.xml"))
-    assert set(commands) == {"tach", "pytest", "doc_gates", "godot_boundaries", "ruff", "gdlint"}
+    assert set(commands) == {"tach", "pytest", "doc_gates", "godot_boundaries",
+                             "ruff", "gdlint", "godot_cases"}
     assert commands["doc_gates"] == [sys.executable, "scripts/doc_catalog.py", "check", "."]
     assert commands["godot_boundaries"] == [sys.executable, "scripts/godot_boundaries.py", ".",
                                             "--policy", "godot.toml"]
     assert commands["gdlint"] == [sys.executable, "scripts/godot_check.py", "lint", ".",
                                   "--policy", "godot.toml"]
+    assert commands["godot_cases"] == [sys.executable, "scripts/godot_check.py", "cases",
+                                       ".", "--policy", "godot.toml", "--report",
+                                       str(Path("report.xml").with_suffix(".cases.json"))]
     assert commands["ruff"][1:] == ["check", ".", "--config", "ruff.toml"]
     assert "ruff" in Path(commands["ruff"][0]).name
     assert "--junitxml" in commands["pytest"]

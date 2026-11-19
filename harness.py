@@ -21,6 +21,10 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9]*-[A-Z0-9-]+$")]
 # Generated documentation layer path, mirroring scripts/doc_catalog.py so the
 # compiler can keep the regenerated catalog inside a tracked ticket's scope.
 DOC_CATALOG = "docs/usage/catalog.md"
+# Root language-convention policies: a project that carries one declares
+# owned native components and gains that language's check rows, without a
+# Tach policy or any Python module. The Godot convention is the first.
+LANGUAGE_POLICIES = ("godot.toml",)
 
 
 class Record(BaseModel):
@@ -80,9 +84,9 @@ class Receipt(Record):
     requirement_test_links: dict[Identifier, list[str]]
 
 
-def run(*args, cwd=None, check=True):
+def run(*args, cwd=None, check=True, input=None):
     result = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8",
-                            errors="replace", timeout=180)
+                            errors="replace", timeout=180, input=input)
     if check and result.returncode:
         raise ValueError((result.stdout + result.stderr)[-4000:])
     return result
@@ -109,10 +113,40 @@ def trail(*args):
     return run(binary, location, *args).stdout
 
 
+def _native_components():
+    """Owned native components declared by root language-convention policies.
+    A policy's ``[components]`` table maps the component name to a source
+    file one of the policy's ``[[modules]]`` paths owns, so a non-Python
+    project resolves catalog components without a surrogate Python module
+    or Tach policy."""
+    components = {}
+    for name in LANGUAGE_POLICIES:
+        if not Path(name).is_file():
+            continue
+        policy = tomllib.loads(Path(name).read_text(encoding="utf-8"))
+        owned = [str(row["path"]).rstrip("/") for row in policy.get("modules", [])]
+        for component, source in policy.get("components", {}).items():
+            if not (isinstance(source, str) and Path(source).is_file()
+                    and any(source == base or source.startswith(base + "/")
+                            for base in owned)):
+                raise ValueError(f"{name}: component '{component}' must name an "
+                                 f"existing file inside a declared module path")
+            components[component] = source
+    return components
+
+
 def catalog():
     revision = clean_revision()
-    policy = tomllib.loads(Path("tach.toml").read_text())
-    modules = {row["path"]: row["path"].replace(".", "/") + ".py" for row in policy["modules"]}
+    if not Path("tach.toml").is_file() and not any(
+            Path(name).is_file() for name in LANGUAGE_POLICIES):
+        raise ValueError("No recognized ownership policy at the root: declare "
+                         "Tach modules or a language-convention policy.")
+    modules = {}
+    if Path("tach.toml").is_file():
+        policy = tomllib.loads(Path("tach.toml").read_text(encoding="utf-8"))
+        modules = {row["path"]: row["path"].replace(".", "/") + ".py"
+                   for row in policy["modules"]}
+    modules.update(_native_components())
     tracked = git("ls-files", "-z", "--", "*.py").rstrip("\0").split("\0")
     roots = sorted({p.split("/")[0] for p in [*modules.values(), *tracked] if p} | {"tests"})
     flags = [arg for root in roots for arg in ("--only-dir", root)]
@@ -170,16 +204,20 @@ STRUCTURAL_CHECKS = ("requirement links", "scope")
 DEFAULT_CHECKS = ("tach", "pytest", "requirement links", "scope", "doc_gates", "ruff")
 
 
-def check_commands(report):
+def check_commands(report, cases=None):
     """Named subprocess checks a compiled contract can request, run in the
     candidate worktree. A check is any command that exits nonzero on
     violation, so adapters stay pluggable rows rather than core structure:
     the Python gates and the documentation gate are this repository's
     defaults, and language-specific gates are registered rows that a
     project's tickets declare, such as the Godot boundary adapter under
-    the root godot.toml convention."""
+    the root godot.toml convention. Evidence rows (pytest, godot_cases)
+    also write case reports to harness-controlled paths, so verification
+    resolves requirement links against observed cases, never claims."""
     tach = BIN / ("tach.exe" if os.name == "nt" else "tach")
     ruff = BIN / ("ruff.exe" if os.name == "nt" else "ruff")
+    if cases is None:
+        cases = report.with_suffix(".cases.json")
     return {
         "tach": [str(tach), "check"],
         "pytest": [sys.executable, "-m", "pytest", "-q", "--junitxml", str(report)],
@@ -189,17 +227,35 @@ def check_commands(report):
         "ruff": [str(ruff), "check", ".", "--config", "ruff.toml"],
         "gdlint": [sys.executable, "scripts/godot_check.py", "lint", ".",
                    "--policy", "godot.toml"],
+        "godot_cases": [sys.executable, "scripts/godot_check.py", "cases", ".",
+                        "--policy", "godot.toml", "--report", str(cases)],
     }
 
 
 def _default_checks():
-    """Repository defaults plus convention-gated language rows: a project that
-    carries the root godot.toml convention gains the gdlint gate, and projects
-    without the convention never gain the gate implicitly."""
-    rows = list(DEFAULT_CHECKS)
+    """Convention-composed defaults: a Tach policy brings the Python rows and
+    a root language convention brings that language's rows, so a project's
+    contract carries the gates its own world can actually run. Repositories
+    with only tach.toml keep the historical list exactly; the catalog refuses
+    a root with no recognized policy at all."""
+    rows = []
+    if Path("tach.toml").is_file():
+        rows.extend(DEFAULT_CHECKS)
     if Path("godot.toml").is_file():
-        rows.append("gdlint")
+        rows.extend(("gdlint", "godot_cases"))
     return rows
+
+
+def _acceptance_file(ticket, modules):
+    """The acceptance case file follows the ticket's components: a ticket
+    whose every component resolves to one non-Python extension gets a native
+    case file; Python and mixed tickets keep the pytest file."""
+    ext, suffixes = ".py", {Path(modules[c]).suffix for c in ticket.components}
+    if len(suffixes) == 1:
+        only = suffixes.pop()
+        if only.startswith(".") and only != ".py":
+            ext = only
+    return "tests/test_" + ticket.id.lower().replace("-", "_") + ext
 
 
 def compile_ticket(ticket, review=None):
@@ -225,7 +281,7 @@ def compile_ticket(ticket, review=None):
     if ticket.unknowns or set(ticket.components) - modules.keys():
         raise ValueError("Resolve unknowns and component references "
                          "before compilation.")
-    acceptance = "tests/test_" + ticket.id.lower().replace("-", "_") + ".py"
+    acceptance = _acceptance_file(ticket, modules)
     if Path(acceptance).exists():
         raise ValueError("Ticket needs a fresh acceptance test file.")
     scope = {modules[c] for c in ticket.components} | {acceptance}
@@ -355,19 +411,43 @@ def public_api_digest(source):
     return hashlib.sha256(json.dumps(surface(ast.parse(source).body)).encode()).hexdigest()
 
 
+def _surface_commands():
+    """Public-surface adapters by file extension: the harness fingerprints
+    Python in-core and delegates a language-convention extension to its
+    adapter script, which reads the source on stdin and prints the digest."""
+    return {".gd": [sys.executable, "scripts/godot_check.py", "surface"]}
+
+
+def surface_digest(path, source):
+    """Fingerprint a source file's public surface, dispatching by extension:
+    Python through public_api_digest, a language-convention extension through
+    its adapter row. A review approves a surface change with the same digest
+    regardless of language; an extension without an adapter has no surface."""
+    if path.endswith(".py"):
+        return public_api_digest(source)
+    command = _surface_commands().get(Path(path).suffix)
+    if command is None:
+        return None
+    result = run(*command, input=source, check=False)
+    if result.returncode:
+        raise ValueError((result.stdout + result.stderr)[-4000:])
+    return result.stdout.strip()
+
+
 def _api_changes(task, revision, paths, attempt):
     problems = []
+    managed = {".py"} | set(_surface_commands())
     for path in paths:
-        if not path.endswith(".py") or path.startswith("tests/"):
+        if path.startswith("tests/") or Path(path).suffix not in managed:
             continue
         sources = []
         for ref in (task.revision, revision):
             blob = run("git", "show", f"{ref}:{path}", cwd=attempt, check=False)
             sources.append(blob.stdout if blob.returncode == 0 else "")
         try:
-            before, after = map(public_api_digest, sources)
-        except SyntaxError as exc:
-            problems.append(f"Invalid Python in {path}: {exc}")
+            before, after = (surface_digest(path, source) for source in sources)
+        except (SyntaxError, ValueError) as exc:
+            problems.append(f"Invalid source in {path}: {exc}")
             continue
         if before != after and (task.review is None or task.review.public_api.get(path) != after):
             problems.append(f"Unapproved public interface change in {path}: {after}")
@@ -567,6 +647,28 @@ def verify(contract, attempt, receipt):
                                              for x in ("error", "skipped", "failure"))
                         if is_skipped:
                             skipped.append(key)
+            cases_report = report.with_suffix(".cases.json")
+            if cases_report.exists():
+                # A native evidence row wrote its case report: fold it into
+                # the same structures as the pytest junit, so requirement
+                # links resolve native case ids with identical passing,
+                # failing and absent semantics. The row's own exit code is
+                # the malformed-report gate; this harvest only reads it.
+                try:
+                    rows = json.loads(
+                        cases_report.read_text(encoding="utf-8"))["cases"]
+                except (OSError, ValueError, TypeError, KeyError):
+                    rows = []
+                for row in rows if isinstance(rows, list) else ():
+                    if not isinstance(row, dict):
+                        continue
+                    node, status = row.get("id"), row.get("status")
+                    if (not isinstance(node, str) or not node
+                            or status not in ("passed", "failed", "skipped")):
+                        continue
+                    tests[node] = status == "passed"
+                    if status == "skipped":
+                        skipped.append(node)
             for req, nodes in links.items():
                 if not nodes or not all(n.startswith(task.acceptance_file + "::")
                                        and tests.get(n) for n in nodes):
@@ -618,7 +720,10 @@ def cli():
                       if args.review else None)
             result = compile_ticket(ticket, review)
     elif args.op == "api-digest":
-        result = public_api_digest(Path(args.source).read_text(encoding="utf-8"))
+        source = Path(args.source).read_text(encoding="utf-8")
+        result = surface_digest(args.source, source)
+        if result is None:
+            raise ValueError(f"No public-surface adapter for {args.source}")
     else:
         receipt = Receipt.model_validate_json(Path(args.receipt).read_bytes())
         result = verify(args.contract, args.attempt, receipt)

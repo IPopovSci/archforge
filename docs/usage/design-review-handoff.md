@@ -1,7 +1,8 @@
 # Archforge design review handoff
 
-> **Status follow-up (2026-11-19):** items 1, 2, 3 and 5 below are closed. The six
-> executable failures were fixed in one repair commit (`85df177`) and each ticket
+> **Status follow-up (2026-11-19, second revision):** items 1, 2, 3, 4 and 5
+> below are closed. The six executable failures were fixed in one repair
+> commit (`85df177`) and each ticket
 > then closed through the ordinary FULL workflow — compiled contract, isolated
 > attempt, requirement-linked receipt, all checks green — landing its acceptance
 > file: `7e46bfb` (FEAT-WORKFLOW-PROOFS-001), `5f52e3e`
@@ -10,10 +11,14 @@
 > rounds: reviewed and FULL-routed work cannot compile without the architect's
 > challenge, the gate profiles the exact frozen scope so compilation and the
 > actual-diff recheck agree, and the fixture's approved example is stored
-> reviewer-controlled data bound to its executable case. Receipts and verify
+> reviewer-controlled data bound to its executable case. Item 4
+> (FEAT-LANGUAGE-ADAPTER-001) closed with the language-adapter boundary
+> documented in docs/usage/godot.md: convention-policy ownership, the
+> extension-dispatched surface digest, the shared native case report and the
+> convention-composed default checks. Receipts and verify
 > evidence are retained under `.harness/closures/`, and the demo replays its
-> full course green. Remaining work: item 4 (FEAT-LANGUAGE-ADAPTER-001),
-> ORCH-1, and one nonblocking maintenance risk from the final review: the
+> full course green. Remaining work: ORCH-1, and one
+> nonblocking maintenance risk from the final review: the
 > fixture's source check (`_expected_outcome` in `scripts/live_fixture.py`)
 > matches the stored expected sequence as text within the case body, so a
 > case asserting only the final health value with the full sequence in an
