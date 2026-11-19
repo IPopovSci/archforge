@@ -89,7 +89,13 @@ def test_interface_changes_promote_and_require_approval(project, commit):
         ticket_digest=harness.ticket_digest(ticket),
         rationale="Approve the optional default on the public count signature",
         extra_paths=[], public_api={"items.py": harness.public_api_digest(changed)},
-        file_digests={})
+        file_digests={},
+        intent_review=harness.IntentReview(
+            version=1, affected="Callers counting a possibly empty collection",
+            preserve="A non-empty collection still counts its items",
+            incomplete="A default that also changes what an empty collection counts",
+            example_requirement=f"REQ-{ticket.id}",
+            example="An empty collection counts zero through the approved default"))
     approved = harness.compile_ticket(ticket, review)
     verified = harness.verify(approved["contract"], attempt, receipt)
     assert verified["passed"], verified["problems"]

@@ -73,7 +73,12 @@ def test_doc_gate_blocks_stale_catalog_then_verifies_repair(tmp_path, monkeypatc
     stale = h.ReviewedDelta(version=1, revision=base, ticket_digest=h.ticket_digest(ticket),
         rationale="Approve the tool change with a stale catalog to exercise the doc gate",
         extra_paths=["docs/usage/catalog.md"], public_api={},
-        file_digests={"docs/usage/catalog.md": hashlib.sha256(broken).hexdigest()})
+        file_digests={"docs/usage/catalog.md": hashlib.sha256(broken).hexdigest()},
+        intent_review=h.IntentReview(version=1, affected="Callers building the tool",
+            preserve="The tool build keeps its current behavior",
+            incomplete="A build change that also leaves the catalog stale",
+            example_requirement="REQ-A",
+            example="The tool build returns seven with a fresh generated catalog"))
     blocked = h.compile_ticket(ticket, stale)
     catalog.write_bytes(broken)
     acceptance.write_text("from tool import build\n\n\ndef test_default(): assert build() == 7\n")
@@ -90,7 +95,12 @@ def test_doc_gate_blocks_stale_catalog_then_verifies_repair(tmp_path, monkeypatc
                             ticket_digest=h.ticket_digest(ticket),
         rationale="Approve the repaired generated catalog",
         extra_paths=["docs/usage/catalog.md"], public_api={},
-        file_digests={"docs/usage/catalog.md": hashlib.sha256(catalog.read_bytes()).hexdigest()})
+        file_digests={"docs/usage/catalog.md": hashlib.sha256(catalog.read_bytes()).hexdigest()},
+        intent_review=h.IntentReview(version=1, affected="Callers building the tool",
+            preserve="The tool build keeps its current behavior",
+            incomplete="A build change that also leaves the catalog stale",
+            example_requirement="REQ-A",
+            example="The tool build returns seven with a fresh generated catalog"))
     repaired = h.compile_ticket(ticket, fresh)
     acceptance.write_text("from tool import build\n\n\ndef test_default(): assert build() == 7\n")
     commit("candidate with fresh catalog")

@@ -43,6 +43,18 @@ class Catalog(Record):
     modules: dict[str, str]
 
 
+class IntentReview(Record):
+    """The FULL review's challenge of a ticket's intent. The compiler only
+    accepts it linked to a ticket requirement, and the compiled task carries
+    it, so a fresh engineer or final reviewer recovers the approved
+    distinction without the reviewing session."""
+    affected: str = Field(min_length=1)
+    preserve: str = Field(min_length=1)
+    incomplete: str = Field(min_length=1)
+    example_requirement: Identifier
+    example: str = Field(min_length=1)
+
+
 class ReviewedDelta(Record):
     """Reviewer-supplied input in the trusted checkout (CLI only)."""
     revision: str
@@ -51,6 +63,7 @@ class ReviewedDelta(Record):
     extra_paths: list[str]
     public_api: dict[str, str]
     file_digests: dict[str, str] = Field(default_factory=dict)
+    intent_review: IntentReview | None = None
 
 
 class Task(Record):
@@ -135,6 +148,8 @@ def ticket_digest(ticket):
 def _validate_review(review, ticket, revision, scope):
     if review.revision != revision or review.ticket_digest != ticket_digest(ticket):
         raise ValueError("Review belongs to a different revision or ticket")
+    if review.intent_review and review.intent_review.example_requirement not in ticket.requirements:
+        raise ValueError("Intent review example is not linked to a ticket requirement")
     for path in review.extra_paths:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", path) or any(
             part in ("", ".", "..", "node_modules", "__pycache__") or part.startswith(".")
@@ -220,8 +235,21 @@ def compile_ticket(ticket, review=None):
         # scope; the doc_gates check still holds it to derived freshness.
         scope.add(DOC_CATALOG)
     if review:
+        # A review is the FULL marker, so new reviewed work leaves nothing
+        # for a fresh engineer to recover unless the architect's challenge
+        # rides with it. Pre-challenge contracts stay readable: the Task
+        # schema keeps the field optional and only compile refuses to omit.
+        if review.intent_review is None:
+            raise ValueError("Reviewed work requires the architect's intent challenge")
         _validate_review(review, ticket, cat.revision, scope)
         scope.update(review.extra_paths)
+        # One row per reviewed compile: whether the architect's challenge was
+        # carried and to which requirement. Recorded so a later policy can
+        # measure whether the intent-challenge band is drawn right before
+        # promotion.
+        _record({"decision": "intent_review", "ticket": ticket.id,
+                 "carried": review.intent_review is not None,
+                 "requirement": review.intent_review.example_requirement})
     task = Task(version=1, ticket=ticket, revision=cat.revision,
                 scope=sorted(scope), review=review,
                 acceptance_file=acceptance,
@@ -539,6 +567,8 @@ def verify(contract, attempt, receipt):
         problems.append("Revision changed during checks")
     return {"contract": contract, "revision": revision, "base": task.revision,
             "intent": task.ticket.intent, "requirements": task.ticket.requirements,
+            "intent_review": (task.review.intent_review.model_dump()
+                              if task.review and task.review.intent_review else None),
             "links": links, "changed": paths, "checks": checks,
             "tests": tests, "skipped": sorted(set(skipped)),
             "problems": problems, "passed": not problems}
@@ -567,7 +597,7 @@ def cli():
     elif args.op == "catalog":
         result = catalog().model_dump()
     elif args.op == "schema":
-        models = (Ticket, Catalog, ReviewedDelta, Task, Receipt)
+        models = (Ticket, Catalog, IntentReview, ReviewedDelta, Task, Receipt)
         result = {m.__name__: m.model_json_schema() for m in models}
     elif args.op == "context":
         result = get_context(args.query)

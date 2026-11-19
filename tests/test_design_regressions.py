@@ -96,6 +96,12 @@ def test_approved_new_module_is_introduced_after_the_contract_baseline(project, 
         public_api={"inventory.py": harness.public_api_digest(source)},
         file_digests={p: hashlib.sha256((attempt / p).read_bytes()).hexdigest()
                       for p in policy_paths},
+        intent_review=harness.IntentReview(
+            version=1, affected="Callers importing the new inventory module",
+            preserve="The existing items count keeps its current signature",
+            incomplete="A module that counts without its own reviewed policy row",
+            example_requirement="REQ-COUNT",
+            example="An empty collection counts zero through the reviewed module"),
     )
     compiled = harness.compile_ticket(ticket, review)
     acceptance = compiled["task"]["acceptance_file"]
@@ -151,7 +157,14 @@ def test_unrelated_baseline_failure_cannot_start_a_repair(project, commit, monke
         phase = schema.name.split(".")[0]
         requested.append(phase)
         if phase == "intent":
-            return Path("tickets/FEAT-042.json").read_text(), {}
+            return json.dumps({"ticket": json.loads(Path("tickets/FEAT-042.json").read_text()),
+                "intent_review": {"version": 1,
+                    "affected": "A caller staggering poison applications",
+                    "preserve": "Each application deals one additional damage per turn",
+                    "incomplete": "Refresh every active stack's timer on each new application",
+                    "example_requirement": "REQ-042-B",
+                    "example": "test_staggered_expiry: a stack applied after one turn "
+                               "expires independently, five turns after its own application"}}), {}
         if phase == "proposal":
             return json.dumps({"material": False, "rationale": "Behavioral check"}), {}
         raise ValueError("Fixture stops at the first unexpected role request")

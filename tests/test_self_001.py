@@ -89,7 +89,12 @@ def test_self_hosted_contract(tmp_path, monkeypatch):
     source = "def compile_ticket(value=0): return value\n"
     review = h.ReviewedDelta(version=1,revision=base,ticket_digest=h.ticket_digest(ticket),
         rationale="Approve optional argument", extra_paths=[],
-        public_api={"compiler.py":h.public_api_digest(source)})
+        public_api={"compiler.py":h.public_api_digest(source)},
+        intent_review=h.IntentReview(version=1, affected="Callers of compile_ticket",
+            preserve="compile_ticket keeps accepting one required value",
+            incomplete="A default that silently changes the one-argument call",
+            example_requirement="REQ-A",
+            example="A call without arguments returns zero instead of failing"))
     plain = h.compile_ticket(ticket)
     approved = h.compile_ticket(ticket, review)
     assert any(item["pointer"].startswith("compiler.py") for item in approved["task"]["evidence"])
@@ -125,7 +130,12 @@ def test_self_hosted_contract(tmp_path, monkeypatch):
         public_api={"review_summary.py": h.public_api_digest(source)},
         file_digests={"tach.toml": hashlib.sha256(policy).hexdigest(),
                       "docs/usage/catalog.md": hashlib.sha256(
-                          Path("docs/usage/catalog.md").read_bytes()).hexdigest()})
+                          Path("docs/usage/catalog.md").read_bytes()).hexdigest()},
+        intent_review=h.IntentReview(version=1, affected="Callers reading review summaries",
+            preserve="The compiler module keeps its reviewed public surface",
+            incomplete="A summary module that also changes the compiler",
+            example_requirement="REQ-B",
+            example="The reviewed module returns an empty review count"))
     new_contract = h.compile_ticket(next_ticket, delta)
     Path("tests/test_self_101.py").write_text("from review_summary import review_count\n\n\n"
         "def test_count(): assert review_count() == 0\n")

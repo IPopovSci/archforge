@@ -29,19 +29,46 @@ def main():
         return answer
 
     expected = h.Ticket.model_validate_json(Path("tickets/FEAT-042.json").read_bytes())
+    receipt = h.Receipt.model_validate_json(Path("examples/receipt.json").read_bytes())
     text = {"type": "string"}
-    fields = h.Ticket.model_json_schema()["properties"]
-    fields["requirements"] = {"type": "object", "additionalProperties": False,
+    ticket_fields = h.Ticket.model_json_schema()["properties"]
+    ticket_fields["requirements"] = {"type": "object", "additionalProperties": False,
         "required": list(expected.requirements),
         "properties": dict.fromkeys(expected.requirements, text)}
-    answer = ask("intent", "architect", "Use only supplied context. Return one JSON ticket, "
-        "without markdown. Preserve the given IDs, requirements and scope exactly. "
-        "Write the objective concisely. "
+    challenge_fields = h.IntentReview.model_json_schema()["properties"]
+    fields = {"ticket": {"type": "object", "properties": ticket_fields,
+                         "required": list(ticket_fields), "additionalProperties": False},
+              "intent_review": {"type": "object", "properties": challenge_fields,
+                                "required": list(challenge_fields),
+                                "additionalProperties": False}}
+    answer = ask("intent", "architect", "Use only supplied context. Return one JSON object "
+        "without markdown holding a ticket and an intent_review. Preserve the given ticket "
+        "IDs, requirements and scope exactly; write the objective concisely. The intent_review "
+        "challenges that ticket before an engineer starts: identify the affected caller or "
+        "user, one existing behavior to preserve, one plausible implementation that would "
+        "satisfy an incomplete reading of the request, and a distinguishing example that names "
+        "the acceptance case of one requirement ID and rejects it. "
         + expected.model_dump_json() + "\nCatalog: " + h.catalog().model_dump_json(), fields)
-    ticket = h.Ticket.model_validate_json(answer)
+    intent = json.loads(answer)
+    ticket = h.Ticket.model_validate(intent["ticket"])
     if ticket.model_copy(update={"intent": expected.intent}) != expected:
         raise ValueError("Architect changed approved fixture obligations")
-    compiled = h.compile_ticket(ticket)
+    challenge = h.IntentReview.model_validate(intent["intent_review"])
+    if challenge.example_requirement not in expected.requirements:
+        raise ValueError("Architect linked the distinguishing example to an unknown requirement")
+    # The approved example is bound to the linked acceptance case: it must
+    # name the node whose behavior enforces the distinction, so prose both
+    # readings satisfy cannot stand in for the reviewed example.
+    linked = receipt.requirement_test_links.get(challenge.example_requirement, [])
+    if not any(node.rsplit("::", 1)[-1] in challenge.example for node in linked):
+        raise ValueError("Architect's example does not name the linked acceptance case")
+    review = h.ReviewedDelta(version=1, revision=base, ticket_digest=h.ticket_digest(ticket),
+                             rationale="Approved fixture intent carries the architect's challenge",
+                             extra_paths=[], public_api={}, intent_review=challenge)
+    compiled = h.compile_ticket(ticket, review)
+    task = compiled["task"]
+    if h.IntentReview.model_validate(task["review"]["intent_review"]) != challenge:
+        raise ValueError("Compiled task lost the approved intent challenge")
     contract = compiled["contract"]
     source = Path("fixture/combat.py").read_text()
     proposal = json.loads(ask("proposal", "engineer",
@@ -56,7 +83,6 @@ def main():
     shutil.copyfile("examples/test_feat_042.py.in", tree / compiled["task"]["acceptance_file"])
     h.run(sys.executable, "scripts/doc_catalog.py", "render", ".", cwd=tree)
     commit(tree, "Add reviewer-controlled fixture acceptance examples")
-    receipt = h.Receipt.model_validate_json(Path("examples/receipt.json").read_bytes())
     red = h.verify(contract, tree, receipt)
     (folder / "red.json").write_text(json.dumps(red, indent=2))
     if red["checks"]["pytest"]["exit"] != 1:
