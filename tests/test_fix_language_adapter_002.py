@@ -196,9 +196,10 @@ def test_shared_test_configuration_routes_full(tmp_path, monkeypatch):
 
 def test_native_ticket_coverage_uses_the_native_acceptance_file(tmp_path):
     """REQ-REPAIR2-CATALOG: the generated catalog derives a ticket's
-    acceptance file per language — a ticket verified against a native .gd
-    case file shows that file and counts as covered, and a ticket with no
-    acceptance file stays open with the Python-derived name."""
+    acceptance file per language through the compiler's own component
+    derivation — a ticket verified against a native .gd case file shows that
+    file and counts as covered, and a ticket with no acceptance file stays
+    open with the Python-derived name."""
     root = tmp_path / "mixed"
     root.mkdir()
     (root / "tach.toml").write_text(
@@ -208,10 +209,16 @@ def test_native_ticket_coverage_uses_the_native_acceptance_file(tmp_path):
                                    encoding="utf-8")
     (root / "tests").mkdir()
     (root / "tickets").mkdir()
+    (root / "src").mkdir()
+    (root / "godot.toml").write_text(
+        '[[modules]]\npath = "src"\ndepends_on = []\n\n'
+        '[components]\n"game.counter" = "src/counter.gd"\n', encoding="utf-8")
+    (root / "src" / "counter.gd").write_text("extends Node\n", encoding="utf-8")
     (root / "tests" / "test_natv_200.gd").write_text("extends SceneTree\n",
                                                      encoding="utf-8")
     (root / "tickets" / "NATV-200.json").write_text(json.dumps({
-        "version": 1, "id": "NATV-200", "intent": "x", "components": ["items"],
+        "version": 1, "id": "NATV-200", "intent": "x",
+        "components": ["game.counter"],
         "actions": ["extend_behavior"], "requirements": {"REQ-A": "a"},
         "unknowns": []}), encoding="utf-8")
     from scripts import doc_catalog as dc

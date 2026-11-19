@@ -67,7 +67,10 @@ preload/extends-script import edges across 12 files; the demo projects carry
 `scripts/godot_boundaries.py` enforces module dependencies like Tach, with a
 tach-shaped policy file (`godot.toml`, `[[modules]]` with `path` and
 `depends_on`). Module paths are files or directory prefixes; a file belongs to
-the longest matching prefix and a file matching nothing is unmanaged.
+the longest matching prefix and a file matching nothing is unmanaged. Files
+under `tests/` are exempt from the boundary rows: the harness itself derives
+acceptance case files there, so they are evidence rather than project source —
+matching the hygiene rows, which already skip the directory.
 
 Cross-file coupling in GDScript happens through global `class_name`
 references (the one-shot code contains no `preload` at all), plus
@@ -165,11 +168,16 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   profile rules, a component mapped outside a declared module path is
   unowned and routes FULL, a policy the router cannot read contributes no
   rows (a malformed policy routes FULL rather than crashing — compilation is
-  the gate that refuses it), and shared test configuration under `tests/`
+  the gate that refuses it, and type-malformed rows such as a components
+  table that is not a table or a numeric module path simply leave their
+  sources unowned), and shared test configuration under `tests/`
   routes FULL while test source files of every managed language stay on the
   routine path. A ticket whose components all resolve to one native
   extension gets a native acceptance case file (`test_<id>.gd`) instead of
-  `test_<id>.py`.
+  `test_<id>.py`, and the generated catalog checks exactly that
+  compiler-derived path for coverage — a metadata sidecar such as a `.uid`
+  file can neither mark a ticket covered nor be named as its acceptance
+  file.
 - **Installation-resolved rows.** Every registered script check resolves its
   adapter script from the Archforge installation (the directory containing
   `harness.py`), not from the candidate: `doc_gates` runs the installed
@@ -179,13 +187,15 @@ new dependency, and keeps the same ticket, receipt and review schemas.
 - **Public surface.** `python harness.py api-digest <file>` dispatches by
   extension: Python through the AST digest, `.gd` through
   `scripts/godot_check.py surface` — a fingerprint over complete class-scope
-  declarations, including the members of inner classes, static members and
-  multiline signatures: `class_name`, `extends`, `class`, `func`, `signal`
-  and public `var`/`const` lines, with comments stripped only outside string
-  literals, member bodies and `_`-prefixed members ignored and the same bias
-  toward review on unusual text. Verification reports an unapproved native
-  surface change with the same problem a Python one gets, and a reviewed
-  delta approves it with the adapter's digest.
+  declarations, each qualified by its owning class — so moving a member
+  between classes flips the digest — including the members of inner classes,
+  enums, static members and multiline signatures: `class_name`, `extends`,
+  `class`, `func`, `signal` and public `var`/`const` lines, with comments
+  stripped only outside string literals, member bodies and `_`-prefixed
+  members ignored and the same bias toward review on unusual text.
+  Verification reports an unapproved native surface change with the same
+  problem a Python one gets, and a reviewed delta approves it with the
+  adapter's digest.
 - **Evidence.** The registered `godot_cases` row runs the project's declared
   case command — the policy's `[cases]` table with a `{report}` placeholder —
   validates the shared case report it must write
@@ -202,7 +212,9 @@ new dependency, and keeps the same ticket, receipt and review schemas.
 - **Compatibility.** Default checks compose by convention: a Tach policy
   brings the Python rows (unchanged for every existing repository), a
   `godot.toml` brings the Godot rows, and a project carrying both runs both
-  worlds' gates.
+  worlds' gates. The bounded edit path composes its checks the same way, so
+  a mixed project runs both worlds' rows for any edit and a native edit can
+  never be approved with only the Python checks.
 
 A real project declares its own runner in `[cases]`; the headless selftest
 below composed through `godot_check.py selftest` is the natural candidate,

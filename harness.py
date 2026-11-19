@@ -117,20 +117,30 @@ def trail(*args):
     return run(binary, location, *args).stdout
 
 
-def _native_components():
-    """Owned native components declared by root language-convention policies.
-    A policy's ``[components]`` table maps the component name to a source
-    file one of the policy's ``[[modules]]`` paths owns, so a non-Python
-    project resolves catalog components without a surrogate Python module
-    or Tach policy."""
+def _native_components(cwd=None):
+    """Convention components a root language policy declares, validated
+    exactly as the catalog validates them: an existing file inside a
+    declared module path. A malformed policy refuses with ValueError —
+    compilation is the gate — instead of crashing on a type it never
+    expected."""
+    def path_of(name):
+        return Path(cwd) / name if cwd else Path(name)
+
     components = {}
     for name in LANGUAGE_POLICIES:
-        if not Path(name).is_file():
+        if not path_of(name).is_file():
             continue
-        policy = tomllib.loads(Path(name).read_text(encoding="utf-8"))
-        owned = [str(row["path"]).rstrip("/") for row in policy.get("modules", [])]
-        for component, source in policy.get("components", {}).items():
-            if not (isinstance(source, str) and Path(source).is_file()
+        policy = tomllib.loads(path_of(name).read_text(encoding="utf-8"))
+        owned = []
+        for row in policy.get("modules", []):
+            if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+                raise ValueError(f"{name}: every [[modules]] row needs a string path")
+            owned.append(row["path"].rstrip("/"))
+        table = policy.get("components", {})
+        if not isinstance(table, dict):
+            raise ValueError(f"{name}: [components] must be a table")
+        for component, source in table.items():
+            if not (isinstance(source, str) and path_of(source).is_file()
                     and any(source == base or source.startswith(base + "/")
                             for base in owned)):
                 raise ValueError(f"{name}: component '{component}' must name an "
@@ -155,7 +165,7 @@ def _owned_source_files(cwd=None):
             policy = tomllib.loads(path_of("tach.toml").read_text(encoding="utf-8"))
             owned |= {row["path"].replace(".", "/") + ".py"
                       for row in policy.get("modules", []) if isinstance(row, dict)}
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     for name in LANGUAGE_POLICIES:
         try:
@@ -168,7 +178,7 @@ def _owned_source_files(cwd=None):
                         and any(source == base or source.startswith(base + "/")
                                 for base in bases)):
                     owned.add(source)
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
     return owned
 

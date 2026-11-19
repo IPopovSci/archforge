@@ -63,7 +63,7 @@ depends_on = []
 
 [[modules]]
 path = "scripts.doc_catalog"
-depends_on = []
+depends_on = ["harness"]
 
 [[modules]]
 path = "experiments.adapt_suite"

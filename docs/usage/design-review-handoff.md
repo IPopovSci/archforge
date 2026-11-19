@@ -27,7 +27,15 @@
 > the catalog disagreeing on component ownership, shared test configuration
 > routing as routine, and the catalog hard-coding the Python acceptance
 > suffix — and repaired through FIX-LANGUAGE-ADAPTER-002, the contract's
-> final repair attempt. Receipts and verify
+> final repair attempt. That second repair (`b8f11ee`) was reopened by the
+> third external review round with five findings — declarations sorted
+> without their owning class and enums omitted from the surface fingerprint,
+> mixed projects approving native edits with only the Python checks, the
+> GDScript boundary check rejecting the acceptance files the harness itself
+> derives, metadata sidecars marking generated-catalog coverage, and
+> type-malformed ownership policies still crashing routing — and repaired
+> through FIX-LANGUAGE-ADAPTER-003 as a fresh contract, the prior contract
+> having exhausted its two permitted repair attempts. Receipts and verify
 > evidence are retained under `.harness/closures/`, and the demo replays its
 > full course green. Remaining work: ORCH-1, and one
 > nonblocking maintenance risk from the final review: the

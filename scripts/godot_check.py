@@ -21,9 +21,11 @@ closed when gdlint is not on PATH, and propagates gdlint's exit code:
 
 The ``surface`` subcommand is the adapter's public-surface fingerprint for
 FEAT-LANGUAGE-ADAPTER-001: it reads a GDScript file (or stdin) and prints the
-SHA-256 of its public surface as complete class-scope declarations, including
-the members of inner classes, static members and multiline signatures, with
-comments stripped only outside string literals, so a review approves a native
+SHA-256 of its public surface as complete class-scope declarations, each
+qualified by its owning class — so moving a member between classes flips the
+digest — including the members of inner classes, enums, static members and
+multiline signatures, with comments stripped only outside string literals, so
+a review approves a native
 interface change with the same digest flow Python uses (``harness.py
 api-digest`` dispatches here for ``.gd`` files):
 
@@ -52,11 +54,12 @@ from pathlib import Path
 TAIL = 3000
 
 GD_DECLARATION = re.compile(r"(?:class_name|extends|class|(?:static\s+)?(?:func|var)"
-                            r"|signal|@[A-Za-z_]\w*|const)\b")
+                            r"|enum|signal|@[A-Za-z_]\w*|const)\b")
 GD_BRACKET = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 GD_CLASS = re.compile(r"\bclass\b")
+GD_CLASS_NAME = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
 GD_FUNC = re.compile(r"\b(?:static\s+)?func\b")
-GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal)\s+_")
+GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal|enum)\s+_")
 
 
 def _strip_comment(line):
@@ -138,16 +141,18 @@ def _bracket_depth(text):
 
 def _surface_blocks(source):
     """Complete class-scope declaration blocks — the file's top level and
-    the members of inner classes — with comments stripped and whitespace
-    folded. A declaration opens a scope; a later line at or below its
-    indentation closes it. Declarations inside a class scope are
-    members (surface); lines inside a func scope are its body (never
-    surface, so a function-local variable is invisible to review).
-    Skipping a member an inner class declared would let a public change
-    pass unreviewed; capturing one no class ever declared merely asks
-    for review, which is the deliberate bias."""
+    the members of inner classes — each qualified by its owning class
+    path, so moving a member between classes changes the payload even
+    when the declaration text is identical. A declaration opens a scope;
+    a later line at or below its indentation closes it. Declarations
+    inside a class scope are members (surface); lines inside a func
+    scope are its body (never surface, so a function-local variable is
+    invisible to review). Skipping a member an inner class declared
+    would let a public change pass unreviewed; capturing one no class
+    ever declared merely asks for review, which is the deliberate
+    bias."""
     blocks, block, depth = [], [], 0
-    scope_indents, scope_kinds = [], []
+    scopes = []  # (indent, kind, class name); name only for class scopes
     for raw in source.splitlines():
         line = _strip_comment(raw)
         if depth > 0:
@@ -161,23 +166,25 @@ def _surface_blocks(source):
             continue
         expanded = raw.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip(" "))
-        while scope_indents and indent <= scope_indents[-1]:
-            scope_indents.pop()
-            scope_kinds.pop()
+        while scopes and indent <= scopes[-1][0]:
+            scopes.pop()
         stripped = line.strip()
         if not GD_DECLARATION.match(stripped):
             continue
-        if not scope_kinds or scope_kinds[-1] == "class":
-            block = [stripped]
+        owner = ".".join(name for _, _, name in scopes if name)
+        if not scopes or scopes[-1][1] == "class":
+            prefix = owner + "::" if owner else ""
+            block = [prefix + stripped]
             depth = _bracket_depth(line)
             if depth == 0:
                 blocks.append(" ".join(block))
                 block = []
         kind = ("class" if GD_CLASS.match(stripped)
                 else "func" if GD_FUNC.match(stripped) else "other")
-        if kind in ("class", "func"):
-            scope_indents.append(indent)
-            scope_kinds.append(kind)
+        if kind == "class":
+            scopes.append((indent, kind, GD_CLASS_NAME.search(stripped).group(1)))
+        elif kind == "func":
+            scopes.append((indent, kind, None))
     if block:
         blocks.append(" ".join(block))
     return blocks
@@ -185,9 +192,11 @@ def _surface_blocks(source):
 
 def surface(source):
     """SHA-256 over a GDScript file's public surface: complete class-scope
-    declarations, including the members of inner classes, static members
-    and multiline signatures — class_name, extends, class, func signatures,
-    signals and public var/const lines — with comments stripped only
+    declarations, each qualified by its owning class — so moving a member
+    between classes flips the digest — including the members of inner
+    classes, enums, static members and multiline signatures: class_name,
+    extends, class, func signatures, signals and public var/const lines,
+    with comments stripped only
     outside string literals, and member bodies and _-prefixed members
     ignored. Mirrors public_api_digest: a stable fingerprint for review
     approval, biased toward review on unusual text rather than toward

@@ -8,10 +8,12 @@ cross-module references with exit code 1, mirroring ``tach check``.
 
 Module paths are files or directory prefixes relative to the project root; a
 file belongs to the module with the longest matching prefix, and a file
-matching no module is unmanaged. Identifier references over-approximate on
-purpose: any mention of another module's ``class_name`` outside comments is
-treated as a dependency, so the gate can never miss a real reference at the
-cost of occasional false edges from string literals.
+matching no module is unmanaged. Files under ``tests/`` are exempt from the
+boundary rows: the harness itself derives acceptance case files there, so
+they are evidence rather than project source. Identifier references
+over-approximate on purpose: any mention of another module's ``class_name``
+outside comments is treated as a dependency, so the gate can never miss a
+real reference at the cost of occasional false edges from string literals.
 """
 import argparse
 import re
@@ -92,14 +94,21 @@ def check(root, policy):
     if len({m["path"] for m in modules}) != len(modules):
         return ["Duplicate module declaration in policy"]
     files = scan(root)
+    # Acceptance case files live under tests/ by the harness's own
+    # derivation; they are evidence, not project source. The hygiene rows
+    # already exempt tests/, and the boundary rows must too — otherwise a
+    # project's first verified ticket makes every later routine edit fail
+    # its own boundary check.
+    sources = {rel: info for rel, info in files.items()
+               if not rel.startswith("tests/")}
     class_map = {}
     problems = []
-    for rel, info in files.items():
+    for rel, info in sources.items():
         for cls in info["classes"]:
             if cls in class_map:
                 problems.append(f"{rel}: class_name {cls} is already declared in {class_map[cls]}")
             class_map[cls] = rel
-    for rel, info in files.items():
+    for rel, info in sources.items():
         index = module_of(rel, modules)
         if index is None:
             problems.append(f"{rel}: not covered by any declared module")

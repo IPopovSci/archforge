@@ -16,6 +16,13 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    import harness as h
+except ImportError:  # a copy vendored into a project without the compiler
+    h = None
+from pydantic import ValidationError
+
 STAMP = re.compile(r"^<!-- rendered from revision ([0-9a-f]{40}) -->$", re.MULTILINE)
 PATH_TOKEN = re.compile(r"`([\w./-]+\.(?:py|gd|md|toml|json|scm|mjs))`")
 REFERENTIAL = re.compile(r"REQ|§|res://|user://|L\d+|[A-Z]+-\d|http")
@@ -52,20 +59,49 @@ def build(root):
         }
     tickets_dir = root / "tickets"
     tickets = []
-    for ticket_path in sorted(tickets_dir.glob("*.json")):
-        ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
-        # Acceptance files exist per language: the compiler derives the
-        # extension from the ticket's components, the catalog reads which
-        # file exists.
-        prefix = "test_" + ticket["id"].lower().replace("-", "_") + "."
-        tests_dir = root / "tests"
-        candidates = (sorted(p.name for p in tests_dir.glob(prefix + "*"))
-                      if tests_dir.is_dir() else [])
-        acceptance = "tests/" + (candidates[0] if candidates else prefix + "py")
-        tickets.append({"id": ticket["id"], "components": ticket["components"],
-                         "open": not candidates,
-                         "acceptance": acceptance,
-                         "requirements": len(ticket["requirements"])})
+    if h is not None:
+        # _acceptance_file indexes its map by ticket component name and
+        # reads each value's path suffix, so it gets the {component: file}
+        # mapping the compiler itself merges: the catalog's module paths
+        # resolved to their files, plus the convention components. The
+        # info rows stay untouched for the rendered table.
+        files = ({name: row["file"] for name, row in modules.items()}
+                 | h._native_components(root))
+        for ticket_path in sorted(tickets_dir.glob("*.json")):
+            ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
+            # Coverage checks the exact acceptance path the compiler
+            # derives from the ticket's components — never a metadata
+            # sidecar that happens to share the prefix.
+            try:
+                acceptance = h._acceptance_file(h.Ticket.model_validate(ticket), files)
+                covered = (root / acceptance).is_file()
+            except (ValidationError, KeyError):
+                # A ticket the schema cannot read — or whose components
+                # name nothing the ownership conventions resolve — has no
+                # compiler-derived acceptance: it stays open with the
+                # Python-derived name instead of failing the whole
+                # catalog. A malformed language policy is not caught:
+                # catalog generation refuses fail-closed, exactly as the
+                # compiler's own catalog command refuses.
+                acceptance = ("tests/test_"
+                              + ticket["id"].lower().replace("-", "_") + ".py")
+                covered = False
+            tickets.append({"id": ticket["id"], "components": ticket["components"],
+                             "open": not covered,
+                             "acceptance": acceptance,
+                             "requirements": len(ticket["requirements"])})
+    else:
+        # A copy vendored into a verification project may run without the
+        # compiler beside it; there the previous best-effort coverage
+        # stands, and verification's freshness gate still runs the
+        # installation copy that consults the compiler above.
+        for ticket_path in sorted(tickets_dir.glob("*.json")):
+            ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
+            acceptance = "tests/test_" + ticket["id"].lower().replace("-", "_") + ".py"
+            tickets.append({"id": ticket["id"], "components": ticket["components"],
+                             "open": not (root / acceptance).is_file(),
+                             "acceptance": acceptance,
+                             "requirements": len(ticket["requirements"])})
     return {"modules": modules, "tickets": tickets}
 
 

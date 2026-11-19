@@ -176,17 +176,18 @@ def _edit_file(task, prompt, worktree, relative):
             os.replace(staged, target)
         finally:
             staged.unlink(missing_ok=True)
-        # Checks follow the project's conventions instead of assuming
-        # Python: a Tach policy keeps today's tach and pytest rows; a
-        # language policy gets its own rows, resolved from the
-        # installation like every registered check.
+        # Checks compose by convention exactly as a contract's default rows
+        # do: a mixed project runs both worlds' rows for any edit, so a
+        # native edit can never be approved with only the Python checks,
+        # while single-policy projects keep exactly the rows they had.
+        plan = []
         if (cwd / "tach.toml").is_file():
-            plan = [("tach", [h.BIN / "tach", "check"]),
-                    ("pytest", [sys.executable, "-m", "pytest", "-q"])]
-        else:
+            plan += [("tach", [h.BIN / "tach", "check"]),
+                     ("pytest", [sys.executable, "-m", "pytest", "-q"])]
+        if any((cwd / name).is_file() for name in h.LANGUAGE_POLICIES):
             commands = h.check_commands(Path("edit-checks.xml"))
-            plan = [(name, commands[name])
-                    for name in ("godot_boundaries", "gdlint")]
+            plan += [(name, commands[name])
+                     for name in ("godot_boundaries", "gdlint")]
         for name, command in plan:
             outcome = h.run(*command, cwd=cwd, check=False)
             record["checks"][name] = {"exit": outcome.returncode,
