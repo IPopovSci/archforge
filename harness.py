@@ -13,11 +13,14 @@ from pathlib import Path
 from typing import Annotated, Literal, Protocol
 from xml.etree import ElementTree
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 INSTALL = Path(__file__).resolve().parent
 BIN = Path(sys.executable).parent
 Identifier = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9]*-[A-Z0-9-]+$")]
+# Generated documentation layer path, mirroring scripts/doc_catalog.py so the
+# compiler can keep the regenerated catalog inside a tracked ticket's scope.
+DOC_CATALOG = "docs/usage/catalog.md"
 
 
 class Record(BaseModel):
@@ -211,6 +214,11 @@ def compile_ticket(ticket, review=None):
     if Path(acceptance).exists():
         raise ValueError("Ticket needs a fresh acceptance test file.")
     scope = {modules[c] for c in ticket.components} | {acceptance}
+    if (Path("tickets") / f"{ticket.id}.json").is_file() and Path(DOC_CATALOG).is_file():
+        # Landing a tracked ticket's acceptance file changes its derived
+        # documentation row, so the regenerated catalog stays inside approved
+        # scope; the doc_gates check still holds it to derived freshness.
+        scope.add(DOC_CATALOG)
     if review:
         _validate_review(review, ticket, cat.revision, scope)
         scope.update(review.extra_paths)
@@ -239,6 +247,10 @@ def profile(paths):
         return "FULL"
     if all(p == "README.md" or re.fullmatch(r"docs/usage/[\w-]+\.md", p) for p in paths):
         return "FAST"
+    if any(re.search(r"(^|/)conftest\.py$", p) for p in paths):
+        # Shared test setup changes how every test in the suite is collected
+        # and run; ordinary new test files stay on the lightweight path.
+        return "FULL"
     components = {p for p in paths if not p.startswith("tests/")}
     policy = tomllib.loads(Path("tach.toml").read_text())
     owned = {m["path"].replace(".", "/") + ".py" for m in policy["modules"]}
@@ -296,6 +308,13 @@ def public_api_digest(source):
                     entries.append(("bindings", names))
                 if any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
                     entries.append(ast.dump(node))
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                # An explicit re-export (`import m as m`, `from p import n as n`)
+                # is public surface; plain internal imports are not.
+                reexported = sorted(a.asname for a in node.names if a.asname == a.name)
+                if reexported:
+                    entries.append(("reexports", getattr(node, "module", None),
+                                    getattr(node, "level", 0), reexported))
         return entries
     return hashlib.sha256(json.dumps(surface(ast.parse(source).body)).encode()).hexdigest()
 
@@ -319,9 +338,45 @@ def _api_changes(task, revision, paths, attempt):
     return problems
 
 
+def demonstrates_defect(evidence):
+    """A baseline observation establishes a requested defect only when every
+    receipt-linked acceptance node exists and fails on it. A suite exit caused
+    by an unrelated test, a collection failure or a skipped example cannot."""
+    linked = [node for nodes in evidence["links"].values() for node in nodes]
+    skipped = set(evidence.get("skipped", ()))
+    return bool(linked) and all(node not in skipped
+                               and evidence["tests"].get(node) is False for node in linked)
+
+
+def _removed_acceptance(base, paths):
+    """Acceptance files of tracked tickets deleted by the actual diff. Removing
+    an acceptance case deletes the evidence for a reviewed obligation, so
+    routing asks for a FULL review of what that obligation loses."""
+    deletions = {p for p in paths if p.startswith("tests/") and not Path(p).exists()
+                 and not run("git", "show", f"{base}:{p}", check=False).returncode}
+    removed = set()
+    if not deletions or not Path("tickets").is_dir():
+        return removed
+    for ticket_path in sorted(Path("tickets").glob("*.json")):
+        try:
+            ticket = Ticket.model_validate_json(ticket_path.read_bytes())
+        except ValidationError:
+            removed |= deletions  # fail closed: an unreadable ticket may own it
+            continue
+        acceptance = "tests/test_" + ticket.id.lower().replace("-", "_") + ".py"
+        if acceptance in deletions:
+            removed.add(acceptance)
+    return removed
+
+
 def recheck(base):
     paths = diff_paths(base)
     result = RuleProvider().decide(paths, ["FAST", "STANDARD", "FULL"])
+    removed = _removed_acceptance(base, paths)
+    if removed and result["choice"] != "FULL":
+        result.update(choice="FULL", scores={"FULL": 1},
+                      reason=f"Removed ticket acceptance coverage: {sorted(removed)}")
+        return result
     if result["choice"] == "STANDARD":
         for path in paths:
             if path.startswith("tests/"):
@@ -343,6 +398,8 @@ ADVISORY_PROFILES = ("FAST", "STANDARD", "FULL")
 
 
 def _observed_impact(base):
+    if _removed_acceptance(base, diff_paths(base)):
+        return "FULL"
     for path in diff_paths(base):
         if not path.endswith(".py") or path.startswith("tests/"):
             continue
@@ -438,6 +495,7 @@ def verify(contract, attempt, receipt):
     if set(links) != set(task.ticket.requirements):
         problems.append("Requirement IDs differ from the compiled contract")
     tests = {}
+    skipped = []
     checks = {}
     if not problems:
         with tempfile.TemporaryDirectory() as tmp:
@@ -456,9 +514,23 @@ def verify(contract, attempt, receipt):
                     problems.append(f"{name} failed")
             if report.exists():
                 for case in ElementTree.parse(report).iter("testcase"):
-                    key = case.get("classname").replace(".", "/") + ".py::" + case.get("name")
-                    tests[key] = not any(case.find(x) is not None
-                                         for x in ("error", "skipped", "failure"))
+                    # pytest folds class-based nodes into a dotted classname,
+                    # so derive every file/node split and keep the ones that
+                    # match a collected file: `file.py::Class::test` receipt
+                    # nodes then resolve to the exact collected node.
+                    segments = (case.get("classname") or "").split(".")
+                    name = case.get("name") or ""
+                    keys = ["/".join(segments[:i]) + ".py::"
+                            + "::".join([*segments[i:], name])
+                            for i in range(1, len(segments) + 1)]
+                    present = [key for key in keys
+                               if (Path(attempt) / key.split("::")[0]).is_file()]
+                    is_skipped = case.find("skipped") is not None
+                    for key in (present or keys[-1:]):
+                        tests[key] = not any(case.find(x) is not None
+                                             for x in ("error", "skipped", "failure"))
+                        if is_skipped:
+                            skipped.append(key)
             for req, nodes in links.items():
                 if not nodes or not all(n.startswith(task.acceptance_file + "::")
                                        and tests.get(n) for n in nodes):
@@ -468,7 +540,8 @@ def verify(contract, attempt, receipt):
     return {"contract": contract, "revision": revision, "base": task.revision,
             "intent": task.ticket.intent, "requirements": task.ticket.requirements,
             "links": links, "changed": paths, "checks": checks,
-            "tests": tests, "problems": problems, "passed": not problems}
+            "tests": tests, "skipped": sorted(set(skipped)),
+            "problems": problems, "passed": not problems}
 
 
 def cli():

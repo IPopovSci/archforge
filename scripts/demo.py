@@ -34,12 +34,16 @@ def main():
     original = combat.read_text()
     tests = tree / compiled["task"]["acceptance_file"]
     shutil.copyfile("examples/test_feat_042.py.in", tests)
+    # The tracked ticket's acceptance file changes the derived catalog row;
+    # the regenerated catalog is inside the compiled scope.
+    h.run(sys.executable, "scripts/doc_catalog.py", "render", ".", cwd=tree)
     commit(tree, "Demonstrate failing acceptance examples")
     red = h.verify(contract, tree, receipt)
     assert red["checks"]["pytest"]["exit"] == 1
+    assert h.demonstrates_defect(red), "Baseline exit must come from the linked examples"
     save("red", red)
 
-    combat.write_text(original.replace("poison=(5,)", "poison=entity.poison + (5,)"))
+    combat.write_text(original.replace("poison=(5,)", "poison=(*entity.poison, 5)"))
     commit(tree, "Accumulate independent poison durations")
     green = h.verify(contract, tree, receipt)
     save("review", green)

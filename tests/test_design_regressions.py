@@ -23,12 +23,6 @@ TICKET = harness.Ticket(
 )
 
 
-def commit(root, message):
-    harness.git("add", "-A", cwd=root)
-    harness.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
-                "commit", "-qm", message, cwd=root)
-
-
 def test_versioned_tickets_match_their_schema_and_filename():
     paths = sorted((ROOT / "tickets").glob("*.json"))
     assert paths
@@ -37,29 +31,9 @@ def test_versioned_tickets_match_their_schema_and_filename():
         assert ticket.id == path.stem, path
 
 
-@pytest.fixture
-def project(tmp_path, monkeypatch):
-    root = tmp_path / "project"
-    root.mkdir()
-    monkeypatch.chdir(root)
-    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
-    harness.git("init", "-q")
-    Path(".gitignore").write_text(".harness/\ngraft/\n__pycache__/\n.pytest_cache/\n.ruff_cache/\n")
-    Path("tests").mkdir()
-    Path("scripts").mkdir()
-    Path("items.py").write_text("def count(items): return len(items)\n")
-    Path("tach.toml").write_text(
-        'source_roots=["."]\n[[modules]]\npath="items"\ndepends_on=[]\n'
-        '[[modules]]\npath="scripts.doc_catalog"\ndepends_on=[]\n'
-    )
-    shutil.copyfile(ROOT / "scripts/doc_catalog.py", "scripts/doc_catalog.py")
-    shutil.copyfile(ROOT / "ruff.toml", "ruff.toml")
-    return root
-
-
 @pytest.mark.parametrize("versioned_ticket", [True, False],
                          ids=["tracked-ticket-catalog", "pytest-class-receipt"])
-def test_full_contract_can_verify_passing_acceptance(project, versioned_ticket):
+def test_full_contract_can_verify_passing_acceptance(project, commit, versioned_ticket):
     # External intent keeps the class-node case independent of catalog status changes.
     if versioned_ticket:
         Path("tickets").mkdir()
@@ -102,7 +76,7 @@ def test_removing_explicit_python_reexport_changes_public_interface():
     assert harness.public_api_digest(before) != harness.public_api_digest("")
 
 
-def test_approved_new_module_is_introduced_after_the_contract_baseline(project):
+def test_approved_new_module_is_introduced_after_the_contract_baseline(project, commit):
     harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
     commit(project, "baseline without inventory")
     base = harness.clean_revision()
@@ -153,7 +127,7 @@ def test_staggered_example_distinguishes_refresh_from_independent_expiry(monkeyp
     runpy.run_path(str(template))["test_staggered_expiry"]()
 
 
-def test_unrelated_baseline_failure_cannot_start_a_repair(project, monkeypatch):
+def test_unrelated_baseline_failure_cannot_start_a_repair(project, commit, monkeypatch):
     # Exercise the live fixture and real verifier with local answers for the roles.
     for directory in ("fixture", "examples", "tickets"):
         Path(directory).mkdir()
@@ -193,22 +167,78 @@ def test_unrelated_baseline_failure_cannot_start_a_repair(project, monkeypatch):
     assert "implementation" not in requested, "An unrelated failure started a repair"
 
 
-@pytest.mark.parametrize("remove_obligation", [True, False],
-                         ids=["remove-ticket-acceptance", "add-local-regression"])
-def test_recheck_weighs_test_changes_by_obligation(project, remove_obligation):
+@pytest.mark.parametrize("change", ["remove-ticket-acceptance", "add-local-regression",
+                                     "remove-ordinary-test"])
+def test_recheck_weighs_test_changes_by_obligation(project, commit, change):
     Path("tickets").mkdir()
     Path("tickets/AUDIT-1.json").write_text(TICKET.model_dump_json())
     acceptance = Path("tests/test_audit_1.py")
     acceptance.write_text("from items import count\n\ndef test_empty(): assert count([]) == 0\n")
+    ordinary = Path("tests/test_items.py")
+    if change == "remove-ordinary-test":
+        ordinary.write_text("from items import count\n\ndef test_one(): assert count([1]) == 1\n")
     commit(project, "versioned ticket with acceptance coverage")
     base = harness.clean_revision()
-    if remove_obligation:
+    if change == "remove-ticket-acceptance":
         acceptance.unlink()
         expected = "FULL"
+    elif change == "add-local-regression":
+        ordinary.write_text("from items import count\n\ndef test_one(): assert count([1]) == 1\n")
+        expected = "STANDARD"
     else:
-        Path("tests/test_items.py").write_text(
-            "from items import count\n\ndef test_one(): assert count([1]) == 1\n"
-        )
+        ordinary.unlink()
         expected = "STANDARD"
     result = harness.recheck(base)
     assert result["choice"] == expected, result
+
+
+def test_plain_imports_are_not_public_interface_changes():
+    base = "def count(items): return len(items)\n"
+    plain = base + "import os\nfrom pathlib import Path\n"
+    assert harness.public_api_digest(base) == harness.public_api_digest(plain)
+    reexport = base + "import os as os\nfrom pathlib import Path as Path\n"
+    assert harness.public_api_digest(base) != harness.public_api_digest(reexport)
+
+
+def test_demonstrates_defect_distinguishes_the_failure_cause():
+    def evidence(links, tests, skipped=()):
+        return {"links": links, "tests": tests, "skipped": list(skipped)}
+
+    assert harness.demonstrates_defect(evidence({"REQ": ["t.py::a"]}, {"t.py::a": False}))
+    unrelated = evidence({"REQ": ["t.py::a"]}, {"t.py::a": True, "t.py::b": False})
+    assert not harness.demonstrates_defect(unrelated)
+    assert not harness.demonstrates_defect(evidence({"REQ": ["t.py::a"]}, {}))
+    skipped = evidence({"REQ": ["t.py::a"]}, {"t.py::a": False}, skipped=["t.py::a"])
+    assert not harness.demonstrates_defect(skipped)
+    assert not harness.demonstrates_defect(evidence({}, {}))
+
+
+def test_suite_exit_hides_a_disappeared_required_case(project, commit):
+    # REQ-QUALITY-SHARED: the process can succeed while an obligation's
+    # evidence vanished; verification must still name the missing case.
+    harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
+    commit(project, "baseline")
+    compiled = harness.compile_ticket(TICKET)
+    attempt = project.parent / "attempt"
+    harness.git("worktree", "add", "--detach", str(attempt), compiled["task"]["revision"])
+    acceptance = compiled["task"]["acceptance_file"]
+    (attempt / acceptance).parent.mkdir(exist_ok=True)
+    (attempt / acceptance).write_text(
+        "from items import count\n\n\ndef test_empty_list(): assert count([]) == 0\n"
+    )
+    commit(attempt, "rename the required acceptance case")
+    receipt = harness.Receipt(version=1, requirement_test_links={
+        "REQ-COUNT": [f"{acceptance}::test_empty"],
+    })
+    result = harness.verify(compiled["contract"], attempt, receipt)
+    assert not result["passed"], result["problems"]
+    assert result["checks"]["pytest"]["exit"] == 0, result["checks"]["pytest"]["output"]
+    assert "REQ-COUNT lacks passing linked acceptance tests" in result["problems"]
+
+
+def test_shared_test_infrastructure_routes_full():
+    # Routine test additions stay lightweight; collection-wide setup does not.
+    assert harness.profile(["tests/test_new.py"]) == "STANDARD"
+    assert harness.profile(["tests/conftest.py"]) == "FULL"
+    assert harness.profile(["tests/conftest.py", "tests/test_new.py"]) == "FULL"
+    assert harness.profile(["pytest.ini"]) == "FULL"

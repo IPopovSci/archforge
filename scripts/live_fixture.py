@@ -54,12 +54,17 @@ def main():
     tree = folder / "attempt"
     h.git("worktree", "add", "--detach", str(tree), base)
     shutil.copyfile("examples/test_feat_042.py.in", tree / compiled["task"]["acceptance_file"])
+    h.run(sys.executable, "scripts/doc_catalog.py", "render", ".", cwd=tree)
     commit(tree, "Add reviewer-controlled fixture acceptance examples")
     receipt = h.Receipt.model_validate_json(Path("examples/receipt.json").read_bytes())
     red = h.verify(contract, tree, receipt)
     (folder / "red.json").write_text(json.dumps(red, indent=2))
     if red["checks"]["pytest"]["exit"] != 1:
         raise ValueError("Expected failing baseline")
+    if not h.demonstrates_defect(red):
+        linked = sorted({node for nodes in red["links"].values() for node in nodes})
+        raise ValueError("Baseline exit does not demonstrate the linked defect: "
+                         + json.dumps({node: red["tests"].get(node) for node in linked}))
     answer = ask("implementation", "engineer",
         "Return only JSON with a single string field named source containing the complete updated "
         "fixture/combat.py. Keep the public API and imports. Use only supplied input and no tools. "

@@ -88,7 +88,7 @@ def render(data, revision):
     for ticket in data["tickets"]:
         lines.append(f"| {ticket['id']} | {', '.join(ticket['components'])} "
                      f"| {ticket['requirements']} | `{ticket['acceptance']}` "
-                     f"| {'open' if ticket['open'] else 'verified'} |")
+                     f"| {'open' if ticket['open'] else 'covered'} |")
     lines += ["", "## Public API by component", ""]
     for name, module in data["modules"].items():
         names = ", ".join(f"`{n}`" for n in module["public"]) or "-"
