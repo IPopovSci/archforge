@@ -21,10 +21,11 @@ closed when gdlint is not on PATH, and propagates gdlint's exit code:
 
 The ``surface`` subcommand is the adapter's public-surface fingerprint for
 FEAT-LANGUAGE-ADAPTER-001: it reads a GDScript file (or stdin) and prints the
-SHA-256 of its public surface as complete class-scope declarations (including
-multiline signatures), so a review approves a native interface
-change with the same digest flow Python uses (``harness.py api-digest``
-dispatches here for ``.gd`` files):
+SHA-256 of its public surface as complete class-scope declarations, including
+the members of inner classes, static members and multiline signatures, with
+comments stripped only outside string literals, so a review approves a native
+interface change with the same digest flow Python uses (``harness.py
+api-digest`` dispatches here for ``.gd`` files):
 
     python scripts/godot_check.py surface <file>
 
@@ -50,11 +51,33 @@ from pathlib import Path
 
 TAIL = 3000
 
-GD_DECLARATION = re.compile(r"(?:class_name|extends|class|(?:static\s+)?func|signal"
-                            r"|@[A-Za-z_]\w*|var|const)\b")
+GD_DECLARATION = re.compile(r"(?:class_name|extends|class|(?:static\s+)?(?:func|var)"
+                            r"|signal|@[A-Za-z_]\w*|const)\b")
 GD_BRACKET = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
-GD_COMMENT = re.compile(r"#.*")
+GD_CLASS = re.compile(r"\bclass\b")
+GD_FUNC = re.compile(r"\b(?:static\s+)?func\b")
 GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal)\s+_")
+
+
+def _strip_comment(line):
+    """Comment-free prefix of one line: a '#' outside a string literal
+    starts a comment, so a quoted default like "#red" stays in the
+    declaration instead of silently truncating it."""
+    quote = None
+    escaped = False
+    for i, ch in enumerate(line):
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            return line[:i]
+    return line
 
 
 def run_check(command, cwd=None, timeout=120):
@@ -114,12 +137,19 @@ def _bracket_depth(text):
 
 
 def _surface_blocks(source):
-    """Complete class-scope declaration blocks: a top-level declaration
-    and its bracket continuations, comments stripped and whitespace
-    folded. Indented lines are member bodies — never surface."""
+    """Complete class-scope declaration blocks — the file's top level and
+    the members of inner classes — with comments stripped and whitespace
+    folded. A declaration opens a scope; a later line at or below its
+    indentation closes it. Declarations inside a class scope are
+    members (surface); lines inside a func scope are its body (never
+    surface, so a function-local variable is invisible to review).
+    Skipping a member an inner class declared would let a public change
+    pass unreviewed; capturing one no class ever declared merely asks
+    for review, which is the deliberate bias."""
     blocks, block, depth = [], [], 0
+    scope_indents, scope_kinds = [], []
     for raw in source.splitlines():
-        line = GD_COMMENT.sub("", raw)
+        line = _strip_comment(raw)
         if depth > 0:
             block.append(line.strip())
             depth = max(0, depth + _bracket_depth(line))
@@ -127,17 +157,27 @@ def _surface_blocks(source):
                 blocks.append(" ".join(block))
                 block = []
             continue
-        if not line.strip() or raw[:1].isspace():
-            if block:
+        if not line.strip():
+            continue
+        expanded = raw.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        while scope_indents and indent <= scope_indents[-1]:
+            scope_indents.pop()
+            scope_kinds.pop()
+        stripped = line.strip()
+        if not GD_DECLARATION.match(stripped):
+            continue
+        if not scope_kinds or scope_kinds[-1] == "class":
+            block = [stripped]
+            depth = _bracket_depth(line)
+            if depth == 0:
                 blocks.append(" ".join(block))
                 block = []
-            continue
-        if block:
-            blocks.append(" ".join(block))
-            block = []
-        if GD_DECLARATION.match(line.strip()):
-            block = [line.strip()]
-            depth = _bracket_depth(line)
+        kind = ("class" if GD_CLASS.match(stripped)
+                else "func" if GD_FUNC.match(stripped) else "other")
+        if kind in ("class", "func"):
+            scope_indents.append(indent)
+            scope_kinds.append(kind)
     if block:
         blocks.append(" ".join(block))
     return blocks
@@ -145,11 +185,13 @@ def _surface_blocks(source):
 
 def surface(source):
     """SHA-256 over a GDScript file's public surface: complete class-scope
-    declarations — class_name, extends, class, func signatures (including
-    multiline parameter lists), signals and public var/const lines — with
-    comments, member bodies and _-prefixed members ignored. Mirrors
-    public_api_digest: a stable fingerprint for review approval, biased
-    toward review on unusual text rather than toward silence."""
+    declarations, including the members of inner classes, static members
+    and multiline signatures — class_name, extends, class, func signatures,
+    signals and public var/const lines — with comments stripped only
+    outside string literals, and member bodies and _-prefixed members
+    ignored. Mirrors public_api_digest: a stable fingerprint for review
+    approval, biased toward review on unusual text rather than toward
+    silence."""
     payload = json.dumps(sorted(block for block in _surface_blocks(source)
                                 if not GD_PRIVATE.search(block)))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

@@ -6,11 +6,11 @@ from scripts.codex_role import _validate_edit, _write_result
 
 def test_edit_validation():
     before = "def advance(x): return x"
-    _validate_edit(before, "def advance(x): return x + 1")
+    _validate_edit("items.py", before, "def advance(x): return x + 1")
     with pytest.raises(ValueError, match="FULL review"):
-        _validate_edit(before, "def advance(x, y): return x + y")
+        _validate_edit("items.py", before, "def advance(x, y): return x + y")
     with pytest.raises(ValueError, match="unchanged"):
-        _validate_edit(before, before)
+        _validate_edit("items.py", before, before)
 
 
 def test_no_write_is_detected(tmp_path):
@@ -25,7 +25,7 @@ def test_no_write_is_detected(tmp_path):
 def test_public_bindings():
     before = "BIN = configured_path()\nLEFT, RIGHT = pair()\n"
     with pytest.raises(ValueError, match="FULL review"):
-        _validate_edit(before, "LEFT, RIGHT = pair()\n")
+        _validate_edit("items.py", before, "LEFT, RIGHT = pair()\n")
     with pytest.raises(ValueError, match="FULL review"):
-        _validate_edit(before, "BIN = configured_path()\nLEFT, renamed = pair()\n")
-    _validate_edit(before, before.replace("configured_path()", "resolve_path()"))
+        _validate_edit("items.py", before, "BIN = configured_path()\nLEFT, renamed = pair()\n")
+    _validate_edit("items.py", before, before.replace("configured_path()", "resolve_path()"))

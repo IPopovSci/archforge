@@ -54,9 +54,16 @@ def build(root):
     tickets = []
     for ticket_path in sorted(tickets_dir.glob("*.json")):
         ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
-        acceptance = "tests/test_" + ticket["id"].lower().replace("-", "_") + ".py"
+        # Acceptance files exist per language: the compiler derives the
+        # extension from the ticket's components, the catalog reads which
+        # file exists.
+        prefix = "test_" + ticket["id"].lower().replace("-", "_") + "."
+        tests_dir = root / "tests"
+        candidates = (sorted(p.name for p in tests_dir.glob(prefix + "*"))
+                      if tests_dir.is_dir() else [])
+        acceptance = "tests/" + (candidates[0] if candidates else prefix + "py")
         tickets.append({"id": ticket["id"], "components": ticket["components"],
-                         "open": not (root / acceptance).is_file(),
+                         "open": not candidates,
                          "acceptance": acceptance,
                          "requirements": len(ticket["requirements"])})
     return {"modules": modules, "tickets": tickets}

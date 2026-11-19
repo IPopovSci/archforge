@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import uuid
 from importlib import metadata as _packages
 from pathlib import Path
@@ -129,10 +128,10 @@ def invoke(role, task, prompt, *, worktree=None, write=False, schema=None):
         Path(metadata["receipt"]).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 
-def _validate_edit(before, after):
+def _validate_edit(relative, before, after):
     if before == after:
         raise ValueError("Engineer returned unchanged source")
-    if h.public_api_digest(before) != h.public_api_digest(after):
+    if h.surface_digest(relative, before) != h.surface_digest(relative, after):
         raise ValueError("Proposed public interface change requires FULL review")
 
 
@@ -144,8 +143,7 @@ def _edit_file(task, prompt, worktree, relative):
     if cwd == common.parent or not (cwd / ".git").is_file() or git_dir != common:
         raise ValueError("Expected a separate linked checkout of this repository")
     base = h.clean_revision(cwd)
-    policy = tomllib.loads((cwd / "tach.toml").read_text(encoding="utf-8"))
-    owned = {m["path"].replace(".", "/") + ".py" for m in policy["modules"]}
+    owned = h._owned_source_files(cwd)
     target = cwd / relative
     if relative not in owned or target.resolve() != target or not target.is_file():
         raise ValueError("Expected one existing policy-owned source file")
@@ -168,7 +166,7 @@ def _edit_file(task, prompt, worktree, relative):
               "thread_id": metadata["thread_id"], "passed": False, "checks": {}}
     try:
         after = json.loads(answer)["source"]
-        _validate_edit(before, after)
+        _validate_edit(relative, before, after)
         if h.clean_revision(cwd) != base or target.read_text(encoding="utf-8") != before:
             raise ValueError("Candidate changed during inference")
         with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as staging:
@@ -178,8 +176,18 @@ def _edit_file(task, prompt, worktree, relative):
             os.replace(staged, target)
         finally:
             staged.unlink(missing_ok=True)
-        for name, command in [("tach", [h.BIN / "tach", "check"]),
-                              ("pytest", [sys.executable, "-m", "pytest", "-q"])]:
+        # Checks follow the project's conventions instead of assuming
+        # Python: a Tach policy keeps today's tach and pytest rows; a
+        # language policy gets its own rows, resolved from the
+        # installation like every registered check.
+        if (cwd / "tach.toml").is_file():
+            plan = [("tach", [h.BIN / "tach", "check"]),
+                    ("pytest", [sys.executable, "-m", "pytest", "-q"])]
+        else:
+            commands = h.check_commands(Path("edit-checks.xml"))
+            plan = [(name, commands[name])
+                    for name in ("godot_boundaries", "gdlint")]
+        for name, command in plan:
             outcome = h.run(*command, cwd=cwd, check=False)
             record["checks"][name] = {"exit": outcome.returncode,
                                       "output": (outcome.stdout+outcome.stderr)[-2000:]}

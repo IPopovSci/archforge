@@ -135,21 +135,37 @@ def _native_components():
     return components
 
 
-def _owned_source_files():
+def _owned_source_files(cwd=None):
     """Files owned by root policies: Tach module files plus convention
-    [components] rows — the ownership the catalog resolves and routing
-    trusts. A policy row the catalog would reject is simply unowned here;
-    compilation is the gate that refuses it."""
+    [components] rows validated exactly as the catalog validates them —
+    an existing file inside a declared module path — so routing and the
+    catalog agree on ownership. A malformed or rejected row is simply
+    unowned here: compilation is the gate that refuses it, and routing
+    never crashes on a policy it cannot read."""
+    def path_of(name):
+        return Path(cwd) / name if cwd else Path(name)
+
     owned = set()
-    if Path("tach.toml").is_file():
-        policy = tomllib.loads(Path("tach.toml").read_text(encoding="utf-8"))
-        owned |= {row["path"].replace(".", "/") + ".py"
-                  for row in policy["modules"]}
+    try:
+        if path_of("tach.toml").is_file():
+            policy = tomllib.loads(path_of("tach.toml").read_text(encoding="utf-8"))
+            owned |= {row["path"].replace(".", "/") + ".py"
+                      for row in policy.get("modules", []) if isinstance(row, dict)}
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
     for name in LANGUAGE_POLICIES:
-        if Path(name).is_file():
-            policy = tomllib.loads(Path(name).read_text(encoding="utf-8"))
-            owned |= {source for source in policy.get("components", {}).values()
-                      if isinstance(source, str)}
+        try:
+            if not path_of(name).is_file():
+                continue
+            policy = tomllib.loads(path_of(name).read_text(encoding="utf-8"))
+            bases = [str(row["path"]).rstrip("/") for row in policy.get("modules", [])]
+            for source in policy.get("components", {}).values():
+                if (isinstance(source, str) and path_of(source).is_file()
+                        and any(source == base or source.startswith(base + "/")
+                                for base in bases)):
+                    owned.add(source)
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
     return owned
 
 
@@ -366,9 +382,14 @@ def profile(paths):
         # Shared test setup changes how every test in the suite is collected
         # and run; ordinary new test files stay on the lightweight path.
         return "FULL"
-    components = {p for p in paths if not p.startswith("tests/")}
+    # Test source files of a managed language are routine work;
+    # configuration under tests/ steers collection and stays FULL.
+    managed = {".py"} | set(_surface_commands())
+    components = {p for p in paths
+                  if not (p.startswith("tests/") and Path(p).suffix in managed)}
     if (len(components) <= 1 and components <= _owned_source_files()
-            and all(p.startswith("tests/") or p in components for p in paths)):
+            and all(p in components or (p.startswith("tests/")
+                                        and Path(p).suffix in managed) for p in paths)):
         return "STANDARD"
     return "FULL"
 

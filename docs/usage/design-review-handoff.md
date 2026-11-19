@@ -20,7 +20,14 @@
 > crash in projects without a Tach policy, attempt-relative adapter paths,
 > incomplete surface fingerprints, partially admitted rejected reports,
 > cross-producer link satisfaction and unrelated skips failing contracts —
-> and repaired through FIX-LANGUAGE-ADAPTER-001. Receipts and verify
+> and repaired through FIX-LANGUAGE-ADAPTER-001. That first repair (`56ca112`)
+> was reopened by the second external review round with five findings —
+> inner-class and static members missing from the surface fingerprint, the
+> bounded engineer path unable to edit native files it routes, routing and
+> the catalog disagreeing on component ownership, shared test configuration
+> routing as routine, and the catalog hard-coding the Python acceptance
+> suffix — and repaired through FIX-LANGUAGE-ADAPTER-002, the contract's
+> final repair attempt. Receipts and verify
 > evidence are retained under `.harness/closures/`, and the demo replays its
 > full course green. Remaining work: ORCH-1, and one
 > nonblocking maintenance risk from the final review: the

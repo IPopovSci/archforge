@@ -159,10 +159,15 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   resolves the component exactly like a Tach module, with the Trail graph
   (GDScript indexing above) as observed evidence. A root with neither
   `tach.toml` nor a language policy fails closed. Routing resolves ownership
-  through the same conventions as the catalog: a single owned native
-  component follows the STANDARD profile rules, a policy row the catalog
-  would reject is simply unowned to routing, and compilation is the gate
-  that refuses it. A ticket whose components all resolve to one native
+  through the same conventions as the catalog — it applies the catalog's own
+  module-path validation to convention components, so routing and the catalog
+  never disagree: a single owned native component follows the STANDARD
+  profile rules, a component mapped outside a declared module path is
+  unowned and routes FULL, a policy the router cannot read contributes no
+  rows (a malformed policy routes FULL rather than crashing — compilation is
+  the gate that refuses it), and shared test configuration under `tests/`
+  routes FULL while test source files of every managed language stay on the
+  routine path. A ticket whose components all resolve to one native
   extension gets a native acceptance case file (`test_<id>.gd`) instead of
   `test_<id>.py`.
 - **Installation-resolved rows.** Every registered script check resolves its
@@ -174,12 +179,13 @@ new dependency, and keeps the same ticket, receipt and review schemas.
 - **Public surface.** `python harness.py api-digest <file>` dispatches by
   extension: Python through the AST digest, `.gd` through
   `scripts/godot_check.py surface` — a fingerprint over complete class-scope
-  declarations (including multiline signatures): `class_name`, `extends`,
-  `class`, `func`, `signal` and public `var`/`const` lines, with comments,
-  member bodies and `_`-prefixed members ignored and the same bias toward
-  review on unusual text. Verification reports an unapproved native surface
-  change with the same problem a Python one gets, and a reviewed delta
-  approves it with the adapter's digest.
+  declarations, including the members of inner classes, static members and
+  multiline signatures: `class_name`, `extends`, `class`, `func`, `signal`
+  and public `var`/`const` lines, with comments stripped only outside string
+  literals, member bodies and `_`-prefixed members ignored and the same bias
+  toward review on unusual text. Verification reports an unapproved native
+  surface change with the same problem a Python one gets, and a reviewed
+  delta approves it with the adapter's digest.
 - **Evidence.** The registered `godot_cases` row runs the project's declared
   case command — the policy's `[cases]` table with a `{report}` placeholder —
   validates the shared case report it must write
