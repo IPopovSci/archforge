@@ -16,12 +16,15 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_registry_defines_pluggable_named_checks():
     commands = h.check_commands(Path("report.xml"))
-    assert set(commands) == {"tach", "pytest", "doc_gates", "godot_boundaries"}
+    assert set(commands) == {"tach", "pytest", "doc_gates", "godot_boundaries", "ruff"}
     assert commands["doc_gates"] == [sys.executable, "scripts/doc_catalog.py", "check", "."]
-    assert commands["godot_boundaries"] == [sys.executable, "scripts/godot_boundaries.py", ".", "--policy", "godot.toml"]
+    assert commands["godot_boundaries"] == [sys.executable, "scripts/godot_boundaries.py", ".",
+                                            "--policy", "godot.toml"]
+    assert commands["ruff"][1:] == ["check", ".", "--config", "ruff.toml"]
+    assert "ruff" in Path(commands["ruff"][0]).name
     assert "--junitxml" in commands["pytest"]
     assert h.STRUCTURAL_CHECKS == ("requirement links", "scope")
-    assert h.DEFAULT_CHECKS == ("tach", "pytest", "requirement links", "scope", "doc_gates")
+    assert h.DEFAULT_CHECKS == ("tach", "pytest", "requirement links", "scope", "doc_gates", "ruff")
 
 
 def test_compile_rejects_unknown_and_structural_check_names():
@@ -49,6 +52,7 @@ def test_doc_gate_blocks_stale_catalog_then_verifies_repair(tmp_path, monkeypatc
     Path("tool.py").write_text("def build(): return 7\n")
     Path("scripts").mkdir()
     shutil.copy(REPO / "scripts" / "doc_catalog.py", "scripts/doc_catalog.py")
+    shutil.copy(REPO / "ruff.toml", "ruff.toml")
     subprocess.run([sys.executable, "scripts/doc_catalog.py", "render", "."], check=True)
     def commit(message):
         h.git("add", "-A")
@@ -58,7 +62,8 @@ def test_doc_gate_blocks_stale_catalog_then_verifies_repair(tmp_path, monkeypatc
     ticket = h.Ticket(version=1, id="VCDOC-100", intent="tool build returns seven",
                       components=["tool"], actions=["extend_behavior"],
                       requirements={"REQ-A": "tool build returns seven"}, unknowns=[])
-    receipt = h.Receipt(version=1, requirement_test_links={"REQ-A": ["tests/test_vcdoc_100.py::test_default"]})
+    receipt = h.Receipt(version=1,
+                        requirement_test_links={"REQ-A": ["tests/test_vcdoc_100.py::test_default"]})
     acceptance = Path("tests/test_vcdoc_100.py")
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     catalog = Path("docs/usage/catalog.md")
@@ -69,7 +74,7 @@ def test_doc_gate_blocks_stale_catalog_then_verifies_repair(tmp_path, monkeypatc
         file_digests={"docs/usage/catalog.md": hashlib.sha256(broken).hexdigest()})
     blocked = h.compile_ticket(ticket, stale)
     catalog.write_bytes(broken)
-    acceptance.write_text("from tool import build\n\ndef test_default(): assert build() == 7\n")
+    acceptance.write_text("from tool import build\n\n\ndef test_default(): assert build() == 7\n")
     commit("candidate with stale generated catalog")
     failed = h.verify(blocked["contract"], tmp_path, receipt)
     assert not failed["passed"]
@@ -79,25 +84,28 @@ def test_doc_gate_blocks_stale_catalog_then_verifies_repair(tmp_path, monkeypatc
     acceptance.unlink()
     subprocess.run([sys.executable, "scripts/doc_catalog.py", "render", "."], check=True)
     commit("repair the generated catalog")
-    fresh = h.ReviewedDelta(version=1, revision=h.clean_revision(), ticket_digest=h.ticket_digest(ticket),
+    fresh = h.ReviewedDelta(version=1, revision=h.clean_revision(),
+                            ticket_digest=h.ticket_digest(ticket),
         rationale="Approve the repaired generated catalog",
         extra_paths=["docs/usage/catalog.md"], public_api={},
         file_digests={"docs/usage/catalog.md": hashlib.sha256(catalog.read_bytes()).hexdigest()})
     repaired = h.compile_ticket(ticket, fresh)
-    acceptance.write_text("from tool import build\n\ndef test_default(): assert build() == 7\n")
+    acceptance.write_text("from tool import build\n\n\ndef test_default(): assert build() == 7\n")
     commit("candidate with fresh catalog")
     verified = h.verify(repaired["contract"], tmp_path, receipt)
     assert verified["passed"], verified
     assert verified["checks"]["doc_gates"]["exit"] == 0
-    declared = ticket.model_copy(update={"id": "VCDOC-101", "checks": ["godot_boundaries"],
-                                         "requirements": {"REQ-B": "declared checks fold into contracts"}})
+    updates = {"id": "VCDOC-101", "checks": ["godot_boundaries"],
+               "requirements": {"REQ-B": "declared checks fold into contracts"}}
+    declared = ticket.model_copy(update=updates)
     folded = h.compile_ticket(declared)
     assert "godot_boundaries" in folded["task"]["checks"]
     assert folded["task"]["checks"].count("doc_gates") == 1
 
 
 def test_charter_records_wiring_and_handoff_exemption():
-    text = " ".join((REPO / "docs" / "documentation-charter.md").read_text(encoding="utf-8").split())
+    charter = (REPO / "docs" / "documentation-charter.md").read_text(encoding="utf-8")
+    text = " ".join(charter.split())
     assert "L2 gates are wired into compiled verification" in text
     assert "exempt from the pointer gate" in text
     assert "root `godot.toml` convention" in text

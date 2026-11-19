@@ -1,0 +1,9 @@
+# Lint policy for the policy-owned Python and its tests (LINT-PY-1).
+# The check row in harness.py runs `ruff check . --config ruff.toml`, so a
+# missing file is a hard verification failure, never a silent default pass.
+# `include` is the allowlist: only what Tach policy owns plus tests lint.
+line-length = 100
+include = ["harness.py", "server.py", "scripts/*.py", "fixture/*.py", "tests/*.py"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "C4", "SIM", "UP", "RUF"]

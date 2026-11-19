@@ -1,4 +1,5 @@
 import pytest
+
 import harness as h
 from scripts.codex_role import _validate_edit, _write_result
 

@@ -78,7 +78,8 @@ def git(*args, cwd=None):
 
 def clean_revision(cwd=None):
     if git("status", "--porcelain", "--untracked-files=all", cwd=cwd):
-        raise ValueError("Commit the attempt in its worktree before requesting revision-bound evidence.")
+        raise ValueError("Commit the attempt in its worktree before requesting "
+                         "revision-bound evidence.")
     return git("rev-parse", "HEAD", cwd=cwd)
 
 
@@ -106,7 +107,8 @@ def catalog():
     unmanaged = {p for p in observed if p.endswith(".py") and not p.startswith("tests/")
                  and not p.endswith("/__init__.py")} - set(modules.values())
     if missing or unmanaged:
-        raise ValueError(f"Resolve policy/graph disagreement: missing={missing}, unmanaged={unmanaged}")
+        raise ValueError(f"Resolve policy/graph disagreement: missing={missing}, "
+                         f"unmanaged={unmanaged}")
     return Catalog(version=1, revision=revision, modules=modules)
 
 
@@ -114,8 +116,9 @@ def _context(query, cat):
     if not query.strip() or len(query) > 1000 or query.startswith("-"):
         raise ValueError("Provide a short search phrase.")
     hits = json.loads(trail("ask", query, ".", "--json", "--source", "-n", "6"))["hits"]
-    return [dict(pointer=h["pointer"], title=h["title"][:120], code=h.get("code", "")[:650],
-                 revision=cat.revision, reason="Trail query match") for h in hits if h.get("pointer")]
+    return [{"pointer": h["pointer"], "title": h["title"][:120],
+             "code": h.get("code", "")[:650], "revision": cat.revision,
+             "reason": "Trail query match"} for h in hits if h.get("pointer")]
 
 
 def get_context(query):
@@ -146,7 +149,7 @@ def _validate_review(review, ticket, revision, scope):
 
 
 STRUCTURAL_CHECKS = ("requirement links", "scope")
-DEFAULT_CHECKS = ("tach", "pytest", "requirement links", "scope", "doc_gates")
+DEFAULT_CHECKS = ("tach", "pytest", "requirement links", "scope", "doc_gates", "ruff")
 
 
 def check_commands(report):
@@ -158,11 +161,14 @@ def check_commands(report):
     project's tickets declare, such as the Godot boundary adapter under
     the root godot.toml convention."""
     tach = BIN / ("tach.exe" if os.name == "nt" else "tach")
+    ruff = BIN / ("ruff.exe" if os.name == "nt" else "ruff")
     return {
         "tach": [str(tach), "check"],
         "pytest": [sys.executable, "-m", "pytest", "-q", "--junitxml", str(report)],
         "doc_gates": [sys.executable, "scripts/doc_catalog.py", "check", "."],
-        "godot_boundaries": [sys.executable, "scripts/godot_boundaries.py", ".", "--policy", "godot.toml"],
+        "godot_boundaries": [sys.executable, "scripts/godot_boundaries.py", ".",
+                             "--policy", "godot.toml"],
+        "ruff": [str(ruff), "check", ".", "--config", "ruff.toml"],
     }
 
 
@@ -183,10 +189,12 @@ def compile_ticket(ticket, review=None):
     if review:
         for component in set(ticket.components) - modules.keys():
             path = component.replace(".", "/") + ".py"
-            if path in review.extra_paths and "tach.toml" in review.extra_paths and not Path(path).exists():
+            if (path in review.extra_paths and "tach.toml" in review.extra_paths
+                    and not Path(path).exists()):
                 modules[component] = path
     if ticket.unknowns or set(ticket.components) - modules.keys():
-        raise ValueError("Resolve unknowns and component references before compilation.")
+        raise ValueError("Resolve unknowns and component references "
+                         "before compilation.")
     acceptance = "tests/test_" + ticket.id.lower().replace("-", "_") + ".py"
     if Path(acceptance).exists():
         raise ValueError("Ticket needs a fresh acceptance test file.")
@@ -210,7 +218,7 @@ def compile_ticket(ticket, review=None):
             f.write(data)
     except FileExistsError:
         if path.read_bytes() != data:
-            raise ValueError("Compiled artifact digest mismatch.")
+            raise ValueError("Compiled artifact digest mismatch.") from None
     return {"contract": digest, "task": task.model_dump()}
 
 
@@ -313,7 +321,8 @@ def recheck(base):
             except (SyntaxError, UnicodeError):
                 changed = True
             if changed:
-                result.update(choice="FULL", scores={"FULL": 1}, reason=f"Public interface changed: {path}")
+                result.update(choice="FULL", scores={"FULL": 1},
+                          reason=f"Public interface changed: {path}")
                 break
     return result
 
@@ -367,9 +376,9 @@ def assess(request, paths, base=None, provider=None):
     path_rule = profile(paths)
     floor = max(path_rule, impact, key=ADVISORY_PROFILES.index) if impact is not None else path_rule
     tests_only = bool(paths) and all(p.startswith("tests/") for p in paths)
-    row = dict(request=request, paths=paths, observed=impact, floor=floor,
-               recommendation=floor, provider=None, prediction=None,
-               abstained=False, abstention_reason=None, disagreement=False)
+    row = {"request": request, "paths": paths, "observed": impact, "floor": floor,
+               "recommendation": floor, "provider": None, "prediction": None,
+               "abstained": False, "abstention_reason": None, "disagreement": False}
     if floor == "STANDARD" and not tests_only:
         prediction, identity, reason = _predict(request, provider)
         row.update(provider=identity, prediction=prediction,
@@ -398,7 +407,8 @@ def verify(contract, attempt, receipt):
         problems.extend(_api_changes(task, revision, paths, attempt))
         for path, digest in (task.review.file_digests.items() if task.review else ()):
             candidate = Path(attempt) / path
-            if not candidate.is_file() or hashlib.sha256(candidate.read_bytes()).hexdigest() != digest:
+            content = candidate.read_bytes() if candidate.is_file() else b""
+            if hashlib.sha256(content).hexdigest() != digest:
                 problems.append(f"File differs from reviewed content: {path}")
         if task.review and "tach.toml" in task.review.extra_paths:
             try:
@@ -408,7 +418,8 @@ def verify(contract, attempt, receipt):
                            (Path(attempt) / (name.replace(".", "/") + ".py")).is_file()}
                 missing = set(task.ticket.components) - present
                 if missing:
-                    problems.append(f"Candidate policy omits required components: {sorted(missing)}")
+                    problems.append(f"Candidate policy omits required components: "
+                                    f"{sorted(missing)}")
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 problems.append(f"Invalid candidate policy: {exc}")
     links = receipt.requirement_test_links
@@ -427,21 +438,25 @@ def verify(contract, attempt, receipt):
                     problems.append(f"Unknown contract check: {name}")
                     continue
                 result = run(*commands[name], cwd=attempt, check=False)
-                checks[name] = {"exit": result.returncode, "output": (result.stdout + result.stderr)[-3000:]}
+                checks[name] = {"exit": result.returncode,
+                                "output": (result.stdout + result.stderr)[-3000:]}
                 if result.returncode:
                     problems.append(f"{name} failed")
             if report.exists():
                 for case in ElementTree.parse(report).iter("testcase"):
                     key = case.get("classname").replace(".", "/") + ".py::" + case.get("name")
-                    tests[key] = not any(case.find(x) is not None for x in ("error", "skipped", "failure"))
+                    tests[key] = not any(case.find(x) is not None
+                                         for x in ("error", "skipped", "failure"))
             for req, nodes in links.items():
-                if not nodes or not all(n.startswith(task.acceptance_file + "::") and tests.get(n) for n in nodes):
+                if not nodes or not all(n.startswith(task.acceptance_file + "::")
+                                       and tests.get(n) for n in nodes):
                     problems.append(f"{req} lacks passing linked acceptance tests")
     if clean_revision(attempt) != revision:
         problems.append("Revision changed during checks")
-    return dict(contract=contract, revision=revision, base=task.revision, intent=task.ticket.intent,
-                requirements=task.ticket.requirements, links=links, changed=paths, checks=checks,
-                tests=tests, problems=problems, passed=not problems)
+    return {"contract": contract, "revision": revision, "base": task.revision,
+            "intent": task.ticket.intent, "requirements": task.ticket.requirements,
+            "links": links, "changed": paths, "checks": checks,
+            "tests": tests, "problems": problems, "passed": not problems}
 
 
 def cli():
@@ -453,7 +468,8 @@ def cli():
                        "verify":["contract","attempt","receipt"]}.items():
         p = sub.add_parser(name)
         if name == "compile":
-            p.add_argument("--review", help="Reviewer-owned, revision-bound architecture delta JSON")
+            p.add_argument("--review",
+                           help="Reviewer-owned, revision-bound architecture delta JSON")
         for arg in args:
             p.add_argument(arg, nargs="+" if arg == "paths" else None)
     args = parser.parse_args()
@@ -466,7 +482,8 @@ def cli():
     elif args.op == "catalog":
         result = catalog().model_dump()
     elif args.op == "schema":
-        result = {m.__name__: m.model_json_schema() for m in (Ticket, Catalog, ReviewedDelta, Task, Receipt)}
+        models = (Ticket, Catalog, ReviewedDelta, Task, Receipt)
+        result = {m.__name__: m.model_json_schema() for m in models}
     elif args.op == "context":
         result = get_context(args.query)
     elif args.op in ("compile", "ticket-digest"):
@@ -474,12 +491,14 @@ def cli():
         if args.op == "ticket-digest":
             result = ticket_digest(ticket)
         else:
-            review = ReviewedDelta.model_validate_json(Path(args.review).read_bytes()) if args.review else None
+            review = (ReviewedDelta.model_validate_json(Path(args.review).read_bytes())
+                      if args.review else None)
             result = compile_ticket(ticket, review)
     elif args.op == "api-digest":
         result = public_api_digest(Path(args.source).read_text(encoding="utf-8"))
     else:
-        result = verify(args.contract, args.attempt, Receipt.model_validate_json(Path(args.receipt).read_bytes()))
+        receipt = Receipt.model_validate_json(Path(args.receipt).read_bytes())
+        result = verify(args.contract, args.attempt, receipt)
     print(json.dumps(result, indent=2))
     return int(result.get("passed") is False) if isinstance(result, dict) else 0
 

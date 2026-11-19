@@ -1,5 +1,6 @@
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+
 import harness
 
 server = MCPServer("architecture-harness")

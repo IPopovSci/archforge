@@ -17,7 +17,9 @@ def test_routing_floor():
 
 
 def test_lightweight_import():
-    cmd = "import sys,json; from scripts import shadow_decisions; print(json.dumps(sorted(set(sys.modules) & {'torch','transformers','sklearn'})))"
+    modules = "{'torch','transformers','sklearn'}"
+    cmd = ("import sys,json; from scripts import shadow_decisions; "
+           "print(json.dumps(sorted(set(sys.modules) & " + modules + ")))")
     assert json.loads(subprocess.check_output([sys.executable,"-c",cmd], text=True)) == []
 
 
@@ -32,7 +34,7 @@ def test_lookup_evidence():
 def test_exact_lookup_bypasses_encoder(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(study, "_embedding_revision", lambda _: "rev")
-    doc = dict(path="app.py", name="save", first=2, last=5, text="def save(): ...")
+    doc = {"path": "app.py", "name": "save", "first": 2, "last": 5, "text": "def save(): ..."}
     monkeypatch.setattr(study, "_snapshot", lambda *_: ({"app.py#save":doc}, True))
     for query in ("save", "app.py#save"):
         out = study._lookup(query, None, 1, "query")
@@ -48,7 +50,8 @@ def test_snapshot_and_vector_reuse(tmp_path, monkeypatch):
     monkeypatch.setattr(study, "_snapshot", lambda *_: (documents, True))
     monkeypatch.setattr(study, "_model_key", lambda model: model)
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=lambda _: None))
-    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoModel=None, AutoTokenizer=None))
+    monkeypatch.setitem(sys.modules, "transformers",
+                        SimpleNamespace(AutoModel=None, AutoTokenizer=None))
     calls = []
     def encoder(batch):
         calls.append(batch)

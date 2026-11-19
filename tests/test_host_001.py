@@ -7,7 +7,9 @@ import pytest
 from jsonschema import ValidationError
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from scripts import codex_role as roles, opencode_project as native
+
+from scripts import codex_role as roles
+from scripts import opencode_project as native
 
 
 def test_roles(tmp_path):
@@ -38,7 +40,8 @@ def test_session(monkeypatch, tmp_path):
     assert native._run("engineer", native._model("engineer"), "answer", tmp_path, schema) == (
         "ses_123", "42", [{"output":1}])
     for invalid in [text, text+"\n"+done.replace("ses_123","ses_456"),
-                    json.dumps({"type":"error"}), stream.replace("stop","length"), stream+"\n"+text]:
+                    json.dumps({"type":"error"}), stream.replace("stop","length"),
+                    stream+"\n"+text]:
         with pytest.raises(ValueError):
             native._reply(invalid)
 
@@ -54,10 +57,12 @@ def test_schema_answer_extracts_unique_object():
     wrapped = ('I restored the sentence directly after the launcher block:\n\n'
                '```markdown\nStart the client with the project MCP server:\n```\n\n'
                '{"source": "restored content"}')
-    assert json.loads(native._schema_answer(wrapped, specification)) == {"source": "restored content"}
+    assert json.loads(native._schema_answer(wrapped, specification)) == \
+        {"source": "restored content"}
     # An object repeated in prose and fenced still counts once.
     repeated = wrapped + '\n\nAlso here it is again:\n\n{"source": "restored content"}'
-    assert json.loads(native._schema_answer(repeated, specification)) == {"source": "restored content"}
+    assert json.loads(native._schema_answer(repeated, specification)) == \
+        {"source": "restored content"}
 
 
 def test_schema_answer_fails_closed():
@@ -96,8 +101,10 @@ def test_portable(tmp_path, monkeypatch):
                     "--allow-empty","-qm","base"], check=True)
     distribution = tmp_path / "host_example-1.dist-info"
     distribution.mkdir()
-    (distribution / "METADATA").write_text("Metadata-Version: 2.1\nName: host-example\nVersion: 1\n")
-    (distribution / "entry_points.txt").write_text("[architecture_harness.clients]\nexample = example_host\n")
+    (distribution / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: host-example\nVersion: 1\n")
+    (distribution / "entry_points.txt").write_text(
+        "[architecture_harness.clients]\nexample = example_host\n")
     (tmp_path / "example_host.py").write_text(
         "answers = iter([('session1','42',[]), ('session1','42',[]), ('session2','false',[])])\n"
         "def model(role): return 'test/fast'\n"

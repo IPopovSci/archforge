@@ -12,4 +12,5 @@ if "exec" not in sys.argv[1:]:
     options.extend(["-c", 'model="gpt-6.2-astra"'])
 for key, value in config.items():
     options.extend(["-c", f"mcp_servers.architecture_harness.{key}={json.dumps(value)}"])
-sys.exit(subprocess.call(["codex", *options, *sys.argv[1:]], env={**os.environ,"HARNESS_CLIENT":"codex"}))
+sys.exit(subprocess.call(["codex", *options, *sys.argv[1:]],
+                         env={**os.environ, "HARNESS_CLIENT": "codex"}))

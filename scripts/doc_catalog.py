@@ -83,7 +83,8 @@ def render(data, revision):
                      f"| {', '.join(open_ids) or '-'} "
                      f"| {', '.join(coverage) or '-'} |")
     lines += ["", "## Tickets", "",
-              "| Ticket | Components | Requirements | Acceptance | Status |", "|---|---|---:|---|---|"]
+              "| Ticket | Components | Requirements | Acceptance | Status |",
+              "|---|---|---:|---|---|"]
     for ticket in data["tickets"]:
         lines.append(f"| {ticket['id']} | {', '.join(ticket['components'])} "
                      f"| {ticket['requirements']} | `{ticket['acceptance']}` "
@@ -128,7 +129,8 @@ def check(root):
 def stats(root):
     """Advisory numbers: documentation restatement and code narration."""
     root = Path(root)
-    catalog_text = (root / CATALOG).read_text(encoding="utf-8") if (root / CATALOG).is_file() else ""
+    catalog = root / CATALOG
+    catalog_text = catalog.read_text(encoding="utf-8") if catalog.is_file() else ""
     catalog_sentences = _sentences(catalog_text)
     drift = []
     for rel in HAND_DOCS:

@@ -20,8 +20,10 @@ def test_ambiguous_signal():
         return {"workflow":"architecture or interface design"}
     row = s._assess("reshape caller contract", paths, None, classify)
     assert row["recommendation"] == "FULL" and row["floor"] == "STANDARD" and row["model_called"]
-    for prediction in ("documentation correction","unrecognized"):
-        row = s._assess("adjust compiler",paths,None,lambda *_: {"workflow":prediction})
+    for prediction in ("documentation correction", "unrecognized"):
+        def provider(*_args, _workflow=prediction):
+            return {"workflow": _workflow}
+        row = s._assess("adjust compiler", paths, None, provider)
         assert row["recommendation"] == "STANDARD"
     no_model = s._assess("adjust compiler",paths,None,None)
     assert no_model["abstained"] and not no_model["model_called"]

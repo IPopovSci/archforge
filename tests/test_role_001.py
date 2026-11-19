@@ -4,12 +4,15 @@ import uuid
 from pathlib import Path
 
 import pytest
+
 import harness as h
 from scripts import codex_role as roles
 
 
 def test_role_commands(tmp_path):
-    for role, expected in [("engineer","gpt-6.2-sol"),("architect","gpt-6.2-astra"),("reviewer","gpt-6.2-astra")]:
+    pairs = [("engineer","gpt-6.2-sol"),("architect","gpt-6.2-astra"),
+             ("reviewer","gpt-6.2-astra")]
+    for role, expected in pairs:
         args = roles._command(role, False, tmp_path, None)
         assert args[args.index("--model")+1] == expected
         assert "exec" in args and "--ephemeral" in args and "resume" not in args
@@ -28,7 +31,9 @@ def test_audit_and_reuse(tmp_path, monkeypatch):
             return original(args, **kwargs)
         out = Path(args[args.index("--output-last-message")+1])
         out.write_text("OK")
-        return subprocess.CompletedProcess(args, 0, json.dumps({"type":"thread.started","thread_id":thread}), "")
+        return subprocess.CompletedProcess(
+            args, 0,
+            json.dumps({"type":"thread.started","thread_id":thread}), "")
     monkeypatch.setattr(subprocess, "run", fake)
     answer, metadata = roles.invoke("engineer", "TASK-A", "inspect")
     assert answer == "OK" and metadata["thread_id"] == thread

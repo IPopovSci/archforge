@@ -1,6 +1,5 @@
 """Launch one task in a fresh, fixed-role native client session and retain its receipt."""
 import argparse
-from importlib import metadata as _packages
 import json
 import os
 import re
@@ -10,6 +9,7 @@ import tempfile
 import time
 import tomllib
 import uuid
+from importlib import metadata as _packages
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -60,7 +60,8 @@ def invoke(role, task, prompt, *, worktree=None, write=False, schema=None):
     root = Path(h.git("rev-parse", "--show-toplevel")).resolve()
     common = Path(h.git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
     cwd = Path(worktree or root).resolve()
-    actual = Path(h.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)).resolve()
+    actual = Path(h.git("rev-parse", "--path-format=absolute",
+                        "--git-common-dir", cwd=cwd)).resolve()
     if actual != common or cwd != Path(h.git("rev-parse", "--show-toplevel", cwd=cwd)).resolve():
         raise ValueError("Expected a checkout root in this Git repository")
     if write:
@@ -71,20 +72,24 @@ def invoke(role, task, prompt, *, worktree=None, write=False, schema=None):
     folder = runs / uuid.uuid4().hex
     folder.mkdir(parents=True)
     started = time.monotonic()
-    metadata = dict(task=task, role=role, client=client, requested_model=model, cwd=str(cwd),
-                    base=h.git("rev-parse","HEAD",cwd=cwd), write=write, thread_id=None,
-                    usage=[], outcome="failed", receipt=str(folder / "receipt.json"))
+    metadata = {"task": task, "role": role, "client": client,
+                "requested_model": model, "cwd": str(cwd),
+                "base": h.git("rev-parse", "HEAD", cwd=cwd), "write": write,
+                "thread_id": None, "usage": [], "outcome": "failed",
+                "receipt": str(folder / "receipt.json")}
     try:
         schema = Path(schema).resolve() if schema else None
         instruction = f"You are the assigned {role} for task {task}. Complete this task directly.\n"
         if adapter:
-            thread, answer, metadata["usage"] = adapter[1](role, model, instruction+prompt, cwd, schema)
+            thread, answer, metadata["usage"] = adapter[1](
+                role, model, instruction+prompt, cwd, schema)
             if not isinstance(thread, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", thread):
                 raise ValueError("Invalid native session ID")
             (folder / "answer.txt").write_text(answer, encoding="utf-8")
         else:
-            result = subprocess.run(_command(role, write, folder, schema), cwd=cwd, input=instruction+prompt,
-                                    capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
+            result = subprocess.run(_command(role, write, folder, schema), cwd=cwd,
+                                    input=instruction+prompt, capture_output=True,
+                                    encoding="utf-8", errors="replace", timeout=1800)
             ids = []
             for line in result.stdout.splitlines():
                 try:
@@ -96,7 +101,8 @@ def invoke(role, task, prompt, *, worktree=None, write=False, schema=None):
                 if event.get("usage"):
                     metadata["usage"].append(event["usage"])
             if result.returncode or len(ids) != 1:
-                raise ValueError(f"Codex exit {result.returncode}, observed {len(ids)} thread starts. "
+                raise ValueError(f"Codex exit {result.returncode}, observed {len(ids)} "
+                                 "thread starts. "
                                  + (result.stderr + result.stdout)[-1200:])
             thread = ids[0]
         metadata["thread_id"] = thread
@@ -133,8 +139,9 @@ def _validate_edit(before, after):
 def _edit_file(task, prompt, worktree, relative):
     cwd = worktree.resolve()
     common = Path(h.git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
-    if cwd == common.parent or not (cwd / ".git").is_file() or Path(h.git(
-            "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)).resolve() != common:
+    git_dir = Path(h.git("rev-parse", "--path-format=absolute",
+                         "--git-common-dir", cwd=cwd)).resolve()
+    if cwd == common.parent or not (cwd / ".git").is_file() or git_dir != common:
         raise ValueError("Expected a separate linked checkout of this repository")
     base = h.clean_revision(cwd)
     policy = tomllib.loads((cwd / "tach.toml").read_text(encoding="utf-8"))
@@ -147,12 +154,18 @@ def _edit_file(task, prompt, worktree, relative):
     request = json.dumps({"request":prompt, "file":relative, "current_source":before})
     with tempfile.TemporaryDirectory() as tmp:
         schema = Path(tmp) / "edit.json"
-        schema.write_text(json.dumps({"type":"object","properties":{"source":{"type":"string"}},
-                                      "required":["source"],"additionalProperties":False}))
+        schema.write_text(json.dumps({
+            "type": "object",
+            "properties": {"source": {"type": "string"}},
+            "required": ["source"],
+            "additionalProperties": False,
+        }))
         answer, metadata = invoke("engineer",task,
-            "Use only the supplied source. Return the complete edited source. Keep its public API. " + request,
+            "Use only the supplied source. Return the complete edited source. "
+            "Keep its public API. " + request,
             worktree=cwd,schema=schema)
-    record = dict(task=task, base=base, file=relative, thread_id=metadata["thread_id"], passed=False, checks={})
+    record = {"task": task, "base": base, "file": relative,
+              "thread_id": metadata["thread_id"], "passed": False, "checks": {}}
     try:
         after = json.loads(answer)["source"]
         _validate_edit(before, after)
@@ -165,9 +178,11 @@ def _edit_file(task, prompt, worktree, relative):
             os.replace(staged, target)
         finally:
             staged.unlink(missing_ok=True)
-        for name, command in [("tach",[h.BIN/"tach","check"]),("pytest",[sys.executable,"-m","pytest","-q"])]:
-            outcome = h.run(*command,cwd=cwd,check=False)
-            record["checks"][name] = {"exit":outcome.returncode,"output":(outcome.stdout+outcome.stderr)[-2000:]}
+        for name, command in [("tach", [h.BIN / "tach", "check"]),
+                              ("pytest", [sys.executable, "-m", "pytest", "-q"])]:
+            outcome = h.run(*command, cwd=cwd, check=False)
+            record["checks"][name] = {"exit": outcome.returncode,
+                                      "output": (outcome.stdout+outcome.stderr)[-2000:]}
         record["changed"] = h.diff_paths(base,cwd)
         if record["changed"] != [relative] or any(c["exit"] for c in record["checks"].values()):
             raise ValueError("Verification failed; see edit.json")
@@ -191,7 +206,8 @@ def _main():
     args = parser.parse_args()
     if args.client:
         os.environ["HARNESS_CLIENT"] = args.client
-    prompt = args.prompt if args.prompt_file is None else args.prompt_file.read_text(encoding="utf-8")
+    prompt = (args.prompt if args.prompt_file is None
+              else args.prompt_file.read_text(encoding="utf-8"))
     if args.edit_file:
         if args.role != "engineer" or not args.worktree or args.write:
             parser.error("--edit-file requires engineer and --worktree; use it without --write")

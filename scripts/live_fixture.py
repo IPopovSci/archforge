@@ -7,8 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import harness as h
-from scripts.demo import commit
 from scripts.codex_role import invoke
+from scripts.demo import commit
 
 
 def main():
@@ -32,9 +32,11 @@ def main():
     text = {"type": "string"}
     fields = h.Ticket.model_json_schema()["properties"]
     fields["requirements"] = {"type": "object", "additionalProperties": False,
-        "required": list(expected.requirements), "properties": dict.fromkeys(expected.requirements, text)}
-    answer = ask("intent", "architect", "Use only supplied context. Return one JSON ticket, without markdown. "
-        "Preserve the given IDs, requirements and scope exactly. Write the objective concisely. "
+        "required": list(expected.requirements),
+        "properties": dict.fromkeys(expected.requirements, text)}
+    answer = ask("intent", "architect", "Use only supplied context. Return one JSON ticket, "
+        "without markdown. Preserve the given IDs, requirements and scope exactly. "
+        "Write the objective concisely. "
         + expected.model_dump_json() + "\nCatalog: " + h.catalog().model_dump_json(), fields)
     ticket = h.Ticket.model_validate_json(answer)
     if ticket.model_copy(update={"intent": expected.intent}) != expected:
@@ -70,9 +72,11 @@ def main():
     if not result["passed"]:
         raise ValueError(result["problems"])
     diff = h.git("diff", base, result["revision"], "--", cwd=tree)
-    answer = ask("decision", "reviewer", "Review the supplied intent, passing evidence, proposal and diff. "
-        "Use only supplied input, no tools. Return only JSON with verdict (approve or revise) and reason. "
-        + json.dumps([result, proposal, diff]), {"verdict": {"type":"string","enum":["approve","revise"]}, "reason":text})
+    answer = ask("decision", "reviewer", "Review the supplied intent, passing evidence, "
+        "proposal and diff. Use only supplied input, no tools. Return only JSON with "
+        "verdict (approve or revise) and reason. "
+        + json.dumps([result, proposal, diff]),
+        {"verdict": {"type": "string", "enum": ["approve", "revise"]}, "reason": text})
     if json.loads(answer).get("verdict") != "approve":
         raise ValueError("Reviewer requested revision")
     print(f"Approved {result['revision']}", flush=True)

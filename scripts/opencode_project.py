@@ -1,11 +1,12 @@
 """Launch the user's native OpenCode v2 installation or the checkout's MCP server."""
+import contextlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 
 def _client():
@@ -45,7 +46,8 @@ def _reply(output):
     for line in output.splitlines():
         event = json.loads(line)
         if event["type"] == "error":
-            raise ValueError("OpenCode returned a model error: " + str(event.get("error", ""))[:600])
+            raise ValueError("OpenCode returned a model error: "
+                             + str(event.get("error", ""))[:600])
         session = event.get("sessionID", "")
         if not re.fullmatch(r"ses_[a-zA-Z0-9]+", session):
             raise ValueError("Invalid OpenCode session ID")
@@ -91,15 +93,12 @@ def _balanced_objects(text):
             if depth == 0:
                 start = index
             depth += 1
-        elif char == "}":
-            if depth:
-                depth -= 1
-                if depth == 0:
-                    try:
-                        yield json.loads(text[start:index + 1])
-                    except ValueError:
-                        pass
-                    start = None
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                with contextlib.suppress(ValueError):
+                    yield json.loads(text[start:index + 1])
+                start = None
 
 
 def _schema_answer(answer, specification):

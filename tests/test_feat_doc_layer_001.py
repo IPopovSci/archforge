@@ -1,9 +1,6 @@
 """Acceptance tests for FEAT-DOC-LAYER-001: the generated documentation
 layer — catalog rendering, staleness and pointer gates, advisory stats."""
 import importlib.util
-import json
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -11,7 +8,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def _module():
-    spec = importlib.util.spec_from_file_location("doc_catalog", REPO / "scripts" / "doc_catalog.py")
+    spec = importlib.util.spec_from_file_location(
+        "doc_catalog", REPO / "scripts" / "doc_catalog.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

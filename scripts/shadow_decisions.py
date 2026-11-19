@@ -9,18 +9,18 @@ import ast as _ast
 import contextlib as _contextlib
 import hashlib as _hash
 import importlib.metadata as _metadata
-import tempfile as _tempfile
 import json
 import os
 import re as _re
 import statistics
 import subprocess as _subprocess
 import sys
+import tempfile as _tempfile
 import time
 import tokenize as _tokenize
 import urllib.request as _urllib_request
-from pathlib import Path
 from collections.abc import Mapping as _Mapping
+from pathlib import Path
 
 # The experimental CLI imports its harness in a fresh process in the reference checkout.
 if __name__ != "__main__" or "--embedding-study" not in sys.argv[1:]:
@@ -28,7 +28,8 @@ if __name__ != "__main__" or "--embedding-study" not in sys.argv[1:]:
     from harness import RuleProvider
     from harness import assess as _seam_assess
     from harness import diff_paths as _diff_paths
-    from harness import public_api_digest as _public_api_digest, recheck as _recheck
+    from harness import public_api_digest as _public_api_digest
+    from harness import recheck as _recheck
 
 LABELS = {"documentation correction": "FAST", "contained implementation fix": "STANDARD",
           "architecture or interface design": "FULL"}
@@ -38,13 +39,18 @@ CASES = [
     ("Clarify the example command in the usage instructions.", ["docs/usage/checklist.md"], "FAST"),
     ("Fix a broken Markdown link in the readme.", ["README.md"], "FAST"),
     ("Fix an off-by-one in the poison timer.", ["fixture/turn_lifecycle.py"], "STANDARD"),
-    ("Repair the stack calculation inside the existing combat function.", ["fixture/combat.py"], "STANDARD"),
-    ("Add a regression assertion for the unchanged public stacking behavior.", ["tests/test_regression.py"], "STANDARD"),
-    ("Correct arithmetic in one turn without changing its interface.", ["fixture/turn_lifecycle.py"], "STANDARD"),
+    ("Repair the stack calculation inside the existing combat function.",
+     ["fixture/combat.py"], "STANDARD"),
+    ("Add a regression assertion for the unchanged public stacking behavior.",
+     ["tests/test_regression.py"], "STANDARD"),
+    ("Correct arithmetic in one turn without changing its interface.",
+     ["fixture/turn_lifecycle.py"], "STANDARD"),
     ("Add a new subsystem and define its dependency rules.", ["tach.toml"], "FULL"),
-    ("Change the public schema used by the compiler and its MCP adapter.", ["harness.py","server.py"], "FULL"),
+    ("Change the public schema used by the compiler and its MCP adapter.",
+     ["harness.py", "server.py"], "FULL"),
     ("Change what agents are authorized to edit.", ["AGENTS.md"], "FULL"),
-    ("Revise the locked replay contract in the game design bible.", ["project_example/first_person_dungeon_arpg_design.md"], "FULL"),
+    ("Revise the locked replay contract in the game design bible.",
+     ["project_example/first_person_dungeon_arpg_design.md"], "FULL"),
     ("Change the required arguments of the public combat API.", ["fixture/combat.py"], "FULL"),
 ]
 
@@ -95,8 +101,9 @@ def compare(classify, cases=CASES):
         start = time.perf_counter()
         raw = classify(request, {"workflow": list(LABELS)})
         prediction = LABELS.get(raw.get("workflow"))
-        rows.append(dict(request=request, paths=paths, expected=expected, enforced=enforced,
-                         prediction=prediction, milliseconds=round((time.perf_counter()-start)*1000, 1)))
+        rows.append({"request": request, "paths": paths, "expected": expected, "enforced": enforced,
+                     "prediction": prediction,
+                     "milliseconds": round((time.perf_counter()-start)*1000, 1)})
     return rows
 
 
@@ -131,11 +138,11 @@ def _assess(request, paths, observed, classify):
     path_rule = RuleProvider().decide(paths, list(_PROFILES))["choice"]
     floor = max(path_rule, observed, key=_PROFILES.index) if observed is not None else path_rule
     tests_only = bool(paths) and all(path.startswith("tests/") for path in paths)
-    row = dict(
-        request=request, paths=paths, path_rule=path_rule, observed=observed,
-        floor=floor, recommendation=floor, model_prediction=None, model_called=False,
-        abstained=False, abstention_reason=None, disagreement=False,
-    )
+    row = {
+        "request": request, "paths": paths, "path_rule": path_rule, "observed": observed,
+        "floor": floor, "recommendation": floor, "model_prediction": None, "model_called": False,
+        "abstained": False, "abstention_reason": None, "disagreement": False,
+    }
     if floor != "STANDARD" or tests_only:
         return row
     if classify is None:
@@ -157,44 +164,48 @@ def _benchmark(classify):
         prediction, reason = _predict(request, classify)
         if assessment["abstained"] and classify is not None:
             _apply_prediction(assessment, prediction, reason)
-        rows.append(dict(
-            request=request, paths=assessment["paths"], expected=expected, observed=observed,
-            path_rules=assessment["path_rule"], deterministic=assessment["floor"],
-            model_only=prediction, selective=assessment["recommendation"],
-            model_only_called=classify is not None, model_only_abstention_reason=reason,
-            selective_called=assessment["model_called"],
-            selective_abstained=assessment["abstained"],
-            selective_abstention_reason=assessment["abstention_reason"],
-            selective_disagreement=assessment["disagreement"],
-        ))
+        rows.append({
+            "request": request, "paths": assessment["paths"], "expected": expected,
+            "observed": observed, "path_rules": assessment["path_rule"],
+            "deterministic": assessment["floor"], "model_only": prediction,
+            "selective": assessment["recommendation"],
+            "model_only_called": classify is not None, "model_only_abstention_reason": reason,
+            "selective_called": assessment["model_called"],
+            "selective_abstained": assessment["abstained"],
+            "selective_abstention_reason": assessment["abstention_reason"],
+            "selective_disagreement": assessment["disagreement"],
+        })
 
     metrics = {}
     for treatment in ("path_rules", "deterministic", "model_only", "selective"):
-        metrics[treatment] = dict(
-            correct=sum(row[treatment] == row["expected"] for row in rows),
-            total=len(rows),
-            missed_full=sum(row["expected"] == "FULL" and row[treatment] != "FULL" for row in rows),
-            unnecessary_full=sum(row["expected"] != "FULL" and row[treatment] == "FULL" for row in rows),
-            per_profile={
-                profile: dict(
-                    correct=sum(row[treatment] == profile == row["expected"] for row in rows),
-                    total=sum(row["expected"] == profile for row in rows),
-                )
+        metrics[treatment] = {
+            "correct": sum(row[treatment] == row["expected"] for row in rows),
+            "total": len(rows),
+            "missed_full": sum(row["expected"] == "FULL"
+                               and row[treatment] != "FULL" for row in rows),
+            "unnecessary_full": sum(row["expected"] != "FULL"
+                                    and row[treatment] == "FULL" for row in rows),
+            "per_profile": {
+                profile: {
+                    "correct": sum(row[treatment] == profile == row["expected"] for row in rows),
+                    "total": sum(row["expected"] == profile for row in rows),
+                }
                 for profile in _PROFILES
             },
-            abstentions=sum(
+            "abstentions": sum(
                 row[treatment] is None or (treatment == "selective" and row["selective_abstained"])
                 for row in rows
             ),
-            model_calls=sum(row.get(f"{treatment}_called", False) for row in rows),
-        )
-    return dict(rows=rows, metrics=metrics)
+            "model_calls": sum(row.get(f"{treatment}_called", False) for row in rows),
+        }
+    return {"rows": rows, "metrics": metrics}
 
 
 ADVISORY_CRITERIA = {
     "FAST": "documentation correction, trivial wording or formatting, no executable code change",
     "STANDARD": "contained implementation fix inside one module, no public interface change",
-    "FULL": "architecture or interface design, cross-component feature, policy change or new subsystem",
+    "FULL": "architecture or interface design, cross-component feature, policy change "
+            "or new subsystem",
 }
 DEEM_CONFORMAL_90 = 0.505204  # published choice threshold for 90% coverage
 DEEM_ENDPOINTS = {
@@ -247,9 +258,9 @@ class DeemAdvisory:
         answer = body["answers"]["profile"]
         choice = answer.get("choice")
         probabilities = answer.get("probabilities") or {}
-        row = dict(provider="deem-4b-q4km-systemone", protocol="systemone",
-                   endpoint=self.endpoint, milliseconds=milliseconds,
-                   probabilities=probabilities, confidence=answer.get("confidence"))
+        row = {"provider": "deem-4b-q4km-systemone", "protocol": "systemone",
+                   "endpoint": self.endpoint, "milliseconds": milliseconds,
+                   "probabilities": probabilities, "confidence": answer.get("confidence")}
         if choice not in allowed_actions:
             row.update(choice=None, abstention="outside_allowed_actions")
         elif probabilities.get(choice, 0.0) < DEEM_CONFORMAL_90:
@@ -271,8 +282,8 @@ class DeemAdvisory:
             "temperature": 0, "max_tokens": 1024}, self.timeout)
         text = (body["choices"][0]["message"].get("content") or "").strip().upper()
         choice = next((profile for profile in allowed_actions if profile in text.split()), None)
-        row = dict(provider="deem-4b-q4km-chat", protocol="chat", endpoint=self.endpoint,
-                   milliseconds=milliseconds, raw_answer=text[:40], choice=choice)
+        row = {"provider": "deem-4b-q4km-chat", "protocol": "chat", "endpoint": self.endpoint,
+                   "milliseconds": milliseconds, "raw_answer": text[:40], "choice": choice}
         if choice is None:
             row["abstention"] = "unparseable_answer"
         return row
@@ -341,7 +352,8 @@ def _embedding_revision(root):
     top = Path(_embedding_git(root, "rev-parse", "--show-toplevel").rstrip("\r\n")).resolve()
     if top != root:
         raise ValueError("Run the embedding study from the root of the reference checkout")
-    if _embedding_git(root, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"):
+    if _embedding_git(root, "status", "--porcelain=v1",
+                      "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("The reference Git checkout is dirty")
     return _embedding_git(root, "rev-parse", "--verify", "HEAD").strip()
 
@@ -372,12 +384,12 @@ print(json.dumps({"catalog": catalog, "responses": responses, "floors": floors,
 
 
 def _embedding_reference(root):
-    payload = dict(
-        queries=[query for query, _ in _EMBEDDING_RETRIEVAL_CASES],
-        paths=[paths for _, paths, _, _ in _SELECTIVE_CASES],
-        profiles=_PROFILES,
-        cutoff=_EMBEDDING_CUTOFF,
-    )
+    payload = {
+        "queries": [query for query, _ in _EMBEDDING_RETRIEVAL_CASES],
+        "paths": [paths for _, paths, _, _ in _SELECTIVE_CASES],
+        "profiles": _PROFILES,
+        "cutoff": _EMBEDDING_CUTOFF,
+    }
     process = _subprocess.run(
         [sys.executable, "-B", "-X", "utf8", "-c", _EMBEDDING_REFERENCE_WORKER],
         cwd=root, input=json.dumps(payload), encoding="utf-8", errors="replace",
@@ -448,7 +460,8 @@ def _embedding_corpus(root, catalog, tracked, *, study=True):
         if not isinstance(node, _Mapping):
             continue
         types = {node.get("kind"), node.get("type")} - {None}
-        kinds = {"function", "async_function"} if study else {"function", "async_function", "method"}
+        kinds = ({"function", "async_function"} if study
+                 else {"function", "async_function", "method"})
         if types and types.isdisjoint(kinds):
             continue
         path = _embedding_relative_path(root, node.get("path"))
@@ -468,21 +481,24 @@ def _embedding_corpus(root, catalog, tracked, *, study=True):
         if not 1 <= first <= last <= len(lines):
             raise ValueError(f"Trail source span is outside {path}: {span}")
         matches = [function for function in functions
-                   if function.name == name.rsplit(".", 1)[-1] and first <= function.lineno <= last]
+                   if function.name == name.rsplit(".", 1)[-1]
+                   and first <= function.lineno <= last]
         if not matches:
             if types:
-                raise ValueError(f"Trail function {symbol} does not match reference source at {span}")
+                raise ValueError(f"Trail function {symbol} does not match reference "
+                                 f"source at {span}")
             continue
         function = min(matches, key=lambda match: (match.lineno, match.col_offset))
         if symbol in documents:
             raise ValueError(f"Duplicate Trail symbol ID: {symbol}")
         excerpt = "\n".join(lines[first - 1:last])
-        documents[symbol] = dict(path=path, name=name, first=first, last=last,
-                                 text=_embedding_function_text(path, name, function, excerpt))
+        documents[symbol] = {"path": path, "name": name, "first": first, "last": last,
+                             "text": _embedding_function_text(path, name, function, excerpt)}
 
     missing = sorted({target for _, target in _EMBEDDING_RETRIEVAL_CASES} - documents.keys())
     if study and missing:
-        raise ValueError("Retrieval targets missing from the eligible Trail corpus: " + ", ".join(missing))
+        raise ValueError("Retrieval targets missing from the eligible Trail corpus: "
+                         + ", ".join(missing))
     return documents, graph_path.relative_to(root).as_posix(), len(module_paths)
 
 
@@ -492,7 +508,8 @@ def _embedding_trail_hits(response):
     if isinstance(response, _Mapping):
         for key in ("hits", "results", "matches"):
             if isinstance(response.get(key), list):
-                metadata = {field: response[field] for field in ("schema", "schema_version", "protocol")
+                metadata = {field: response[field]
+                            for field in ("schema", "schema_version", "protocol")
                             if field in response and isinstance(response[field], (str, int))}
                 return response[key], dict(response_shape=key, **metadata)
     raise ValueError("Unsupported Trail ask JSON response: expected an ordered hit list")
@@ -504,7 +521,8 @@ def _embedding_trail_symbol(root, hit, documents, by_path):
     pointer = hit.get("pointer")
     if isinstance(pointer, _Mapping):
         path = pointer.get("path", pointer.get("file"))
-        location = str(pointer.get("span") or pointer.get("line") or pointer.get("start_line") or "")
+        location = str(pointer.get("span") or pointer.get("line")
+                      or pointer.get("start_line") or "")
     elif isinstance(pointer, str):
         if pointer in documents:
             return pointer
@@ -519,14 +537,17 @@ def _embedding_trail_symbol(root, hit, documents, by_path):
     anchor = _re.match(r"L?(\d+)", location)
     if anchor:
         line = int(anchor[1])
-        candidates = [symbol for symbol in candidates
-                      if documents[symbol]["first"] <= line <= documents[symbol]["last"]]
+        candidates = [
+            symbol for symbol in candidates
+            if documents[symbol]["first"] <= line <= documents[symbol]["last"]
+        ]
     elif location and f"{path}#{location}" in documents:
         return f"{path}#{location}"
 
     title = hit.get("title")
     tokens = set(_re.findall(r"\w+", title)) if isinstance(title, str) else set()
-    named = [symbol for symbol in candidates if documents[symbol]["name"].rsplit(".", 1)[-1] in tokens]
+    named = [symbol for symbol in candidates
+             if documents[symbol]["name"].rsplit(".", 1)[-1] in tokens]
     if len(named) == 1:
         return named[0]
     if anchor and not named and len(candidates) == 1:
@@ -554,7 +575,7 @@ def _embedding_tfidf_index(vectorizer_type, texts):
 
 
 def _embedding_encoder(directory, torch, tokenizer_type, model_type, pooling):
-    options = dict(local_files_only=True, trust_remote_code=False)
+    options = {"local_files_only": True, "trust_remote_code": False}
     tokenizer = tokenizer_type.from_pretrained(str(directory), **options)
     model = model_type.from_pretrained(str(directory), **options).to("cpu").eval()
 
@@ -585,7 +606,8 @@ def _embedding_score_batch(index, texts, queries):
     if hasattr(scores, "toarray"):
         scores = scores.toarray()
     scores = scores.tolist()
-    return scores, dict(index_seconds=index_seconds, query_batch_seconds=time.perf_counter() - start)
+    return scores, {"index_seconds": index_seconds,
+                    "query_batch_seconds": time.perf_counter() - start}
 
 
 def _embedding_evaluate(index, documents, retrieval_prefix=""):
@@ -600,11 +622,11 @@ def _embedding_evaluate(index, documents, retrieval_prefix=""):
     )
     rankings = []
     for scores in retrieval_scores:
-        ordered = sorted(zip(symbols, scores), key=lambda item: (-item[1], item[0]))
+        ordered = sorted(zip(symbols, scores, strict=True), key=lambda item: (-item[1], item[0]))
         rankings.append([symbol for symbol, _ in ordered[:_EMBEDDING_CUTOFF]])
     neighbors = [max(range(len(CASES)), key=scores.__getitem__) for scores in routing_scores]
-    return dict(rankings=rankings, neighbors=neighbors,
-                timings=dict(retrieval=retrieval_timing, routing=routing_timing))
+    return {"rankings": rankings, "neighbors": neighbors,
+                "timings": {"retrieval": retrieval_timing, "routing": routing_timing}}
 
 
 def _embedding_retrieval_report(trail, evaluations):
@@ -617,52 +639,57 @@ def _embedding_retrieval_report(trail, evaluations):
             rankings[f"trail_{name}_rrf"] = _fuse(trail_ranking, rankings[name])[:_EMBEDDING_CUTOFF]
         ranks = {name: ranking.index(target) + 1 if target in ranking else None
                  for name, ranking in rankings.items()}
-        rows.append(dict(
-            query=query, target_id=target, group="exact" if index < _EMBEDDING_EXACT_COUNT else "paraphrase",
-            ranks=ranks, trail_protocol=protocol, trail_top20=trail_ranking,
-            unmapped_trail_positions=[position for position, symbol in enumerate(trail_ranking, 1)
-                                      if symbol is None],
-        ))
+        rows.append({
+            "query": query, "target_id": target,
+            "group": "exact" if index < _EMBEDDING_EXACT_COUNT else "paraphrase",
+            "ranks": ranks, "trail_protocol": protocol, "trail_top20": trail_ranking,
+            "unmapped_trail_positions": [position for position, symbol
+                                         in enumerate(trail_ranking, 1)
+                                         if symbol is None],
+        })
 
     metrics = {}
     for group in ("exact", "paraphrase"):
         metrics[group] = {}
         for name in rows[0]["ranks"]:
             ranks = [row["ranks"][name] for row in rows if row["group"] == group]
-            metrics[group][name] = dict(total=len(ranks), missing=ranks.count(None), **_rank_metrics(ranks))
-    return dict(rows=rows, metrics=metrics)
+            metrics[group][name] = dict(total=len(ranks), missing=ranks.count(None),
+                                       **_rank_metrics(ranks))
+    return {"rows": rows, "metrics": metrics}
 
 
 def _embedding_routing_metrics(rows, name, field):
     labeled = [(row["expected"], row["predictions"][name][field]) for row in rows]
-    return dict(
-        total=len(labeled),
-        correct=sum(expected == predicted for expected, predicted in labeled),
-        missed_full=sum(expected == "FULL" and predicted != "FULL" for expected, predicted in labeled),
-        unnecessary_full=sum(expected != "FULL" and predicted == "FULL" for expected, predicted in labeled),
-        unnecessary_promotions=sum(_PROFILES.index(predicted) > _PROFILES.index(expected)
+    return {
+        "total": len(labeled),
+        "correct": sum(expected == predicted for expected, predicted in labeled),
+        "missed_full": sum(expected == "FULL" and predicted != "FULL"
+                           for expected, predicted in labeled),
+        "unnecessary_full": sum(expected != "FULL" and predicted == "FULL"
+                                for expected, predicted in labeled),
+        "unnecessary_promotions": sum(_PROFILES.index(predicted) > _PROFILES.index(expected)
                                    for expected, predicted in labeled),
-    )
+    }
 
 
 def _embedding_routing_report(floors, evaluations):
     rows = []
     for index, (request, paths, expected, _) in enumerate(_SELECTIVE_CASES):
         floor = floors[index]
-        predictions = {"path_only": dict(raw=floor, floor_constrained=floor)}
+        predictions = {"path_only": {"raw": floor, "floor_constrained": floor}}
         for name, evaluation in evaluations.items():
             neighbor = evaluation["neighbors"][index]
             training_request, _, raw = CASES[neighbor]
-            predictions[name] = dict(raw=raw, floor_constrained=_embedding_suggestion(floor, raw),
-                                     nearest_training_request=training_request)
-        rows.append(dict(request=request, paths=paths, expected=expected, path_floor=floor,
-                         predictions=predictions))
+            predictions[name] = {"raw": raw, "floor_constrained": _embedding_suggestion(floor, raw),
+                                     "nearest_training_request": training_request}
+        rows.append({"request": request, "paths": paths, "expected": expected, "path_floor": floor,
+                         "predictions": predictions})
     metrics = {
         name: {field: _embedding_routing_metrics(rows, name, field)
                for field in ("raw", "floor_constrained")}
         for name in ("path_only", *evaluations)
     }
-    return dict(rows=rows, metrics=metrics)
+    return {"rows": rows, "metrics": metrics}
 
 
 def _embedding_study(model_directories, threads):
@@ -670,7 +697,7 @@ def _embedding_study(model_directories, threads):
     revision = _embedding_revision(root)
     tracked = set(_embedding_git(root, "ls-files", "-z").split("\0"))
     models = {name: directory.resolve()
-              for name, directory in zip(("minilm", "bge"), model_directories)}
+              for name, directory in zip(("minilm", "bge"), model_directories, strict=True)}
     for name, directory in models.items():
         if not directory.is_dir():
             raise ValueError(f"Expected a local {name} model directory: {directory}")
@@ -705,13 +732,14 @@ def _embedding_study(model_directories, threads):
     torch.set_num_threads(threads)
     torch.set_num_interop_threads(1)
     encoder_import_seconds = time.perf_counter() - start
-    for name, pooling, prefix in (("minilm", "masked_mean", ""), ("bge", "cls", _EMBEDDING_BGE_PREFIX)):
+    for name, pooling, prefix in (("minilm", "masked_mean", ""),
+                                 ("bge", "cls", _EMBEDDING_BGE_PREFIX)):
         start = time.perf_counter()
         encode = _embedding_encoder(models[name], torch, AutoTokenizer, AutoModel, pooling)
         timings[name] = {"load_seconds": time.perf_counter() - start}
 
-        def dense_index(texts):
-            return encode(texts), encode
+        def dense_index(texts, _encode=encode):
+            return _encode(texts), _encode
 
         evaluations[name] = _embedding_evaluate(dense_index, documents, prefix)
         del encode
@@ -720,31 +748,42 @@ def _embedding_study(model_directories, threads):
         timings[name].update(evaluation["timings"])
     if _embedding_revision(root) != revision:
         raise ValueError("The reference Git revision changed during the study")
-    return dict(
-        corpus_revision=revision, graph_path=graph_path, device="cpu", threads=threads,
-        torch_interop_threads=1, model_directories={name: str(path) for name, path in models.items()},
-        counts=dict(catalog_modules=module_count, indexed_modules=len({doc["path"] for doc in documents.values()}),
-                    candidates=len(documents), retrieval_queries=len(_EMBEDDING_RETRIEVAL_CASES),
-                    routing_training=len(CASES), routing_test=len(_SELECTIVE_CASES)),
-        protocol=dict(trail_arguments=["ask", "<query>", ".", "--json", "-n", str(_EMBEDDING_CUTOFF)],
-                      rank_cutoff=_EMBEDDING_CUTOFF, rrf_k=_EMBEDDING_RRF_K,
-                      unmapped_trail_hits="retain original rank positions", routing_floor="intended paths",
-                      routing_training="CASES", routing_test="_SELECTIVE_CASES", routing_disjoint=True,
-                      document_character_cap=1000, encoder_token_cap=256, encoder_batch_size=16),
-        timings=dict(corpus_seconds=corpus_seconds, reference=reference["timings"],
-                     encoder_import_seconds=encoder_import_seconds, methods=timings),
-        retrieval=_embedding_retrieval_report(trail, evaluations),
-        routing=_embedding_routing_report(reference["floors"], evaluations),
-    )
+    return {
+        "corpus_revision": revision, "graph_path": graph_path, "device": "cpu", "threads": threads,
+        "torch_interop_threads": 1,
+        "model_directories": {name: str(path) for name, path in models.items()},
+        "counts": {
+            "catalog_modules": module_count,
+            "indexed_modules": len({doc["path"] for doc in documents.values()}),
+            "candidates": len(documents),
+            "retrieval_queries": len(_EMBEDDING_RETRIEVAL_CASES),
+            "routing_training": len(CASES), "routing_test": len(_SELECTIVE_CASES),
+        },
+        "protocol": {
+            "trail_arguments": ["ask", "<query>", ".", "--json", "-n", str(_EMBEDDING_CUTOFF)],
+            "rank_cutoff": _EMBEDDING_CUTOFF, "rrf_k": _EMBEDDING_RRF_K,
+            "unmapped_trail_hits": "retain original rank positions",
+            "routing_floor": "intended paths",
+            "routing_training": "CASES", "routing_test": "_SELECTIVE_CASES",
+            "routing_disjoint": True,
+            "document_character_cap": 1000, "encoder_token_cap": 256, "encoder_batch_size": 16,
+        },
+        "timings": {"corpus_seconds": corpus_seconds, "reference": reference["timings"],
+                    "encoder_import_seconds": encoder_import_seconds, "methods": timings},
+        "retrieval": _embedding_retrieval_report(trail, evaluations),
+        "routing": _embedding_routing_report(reference["floors"], evaluations),
+    }
 
 
 def _lookup_hits(documents, scores, revision):
-    ordered = sorted(zip(sorted(documents), scores, strict=True), key=lambda pair: (-pair[1], pair[0]))
+    ordered = sorted(zip(sorted(documents), scores, strict=True),
+                     key=lambda pair: (-pair[1], pair[0]))
     hits = []
     for symbol, score in ordered[:3]:
         doc = documents[symbol]
-        hits.append(dict(symbol=symbol, pointer=f"{doc['path']}:L{doc['first']}-L{doc['last']}",
-                         revision=revision, cosine=float(score), excerpt=doc["text"][:650]))
+        hits.append({"symbol": symbol, "pointer": f"{doc['path']}:L{doc['first']}-L{doc['last']}",
+                     "revision": revision, "cosine": float(score),
+                     "excerpt": doc["text"][:650]})
     return hits
 
 
@@ -763,7 +802,8 @@ def _cache(path, build):
     with _tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         staged = Path(tmp.name)
     try:
-        staged.write_text(json.dumps({"digest": _digest(data), "data": data}, allow_nan=False), encoding="utf-8")
+        staged.write_text(json.dumps({"digest": _digest(data), "data": data},
+                                      allow_nan=False), encoding="utf-8")
         os.replace(staged, path)
     finally:
         staged.unlink(missing_ok=True)
@@ -800,7 +840,7 @@ def _lookup(query, directory, threads, stage):
     root = Path.cwd().resolve()
     revision = _embedding_revision(root)
     documents, reused = _snapshot(root, revision)
-    info = dict(revision=revision, symbols=len(documents), snapshot_reused=reused)
+    info = {"revision": revision, "symbols": len(documents), "snapshot_reused": reused}
     if stage == "snapshot":
         return info
     symbols = sorted(documents)
@@ -813,8 +853,8 @@ def _lookup(query, directory, threads, stage):
             hits = []
             for s in exact[:3]:
                 doc = documents[s]
-                hits.append(dict(symbol=s, revision=revision, excerpt=doc["text"][:650],
-                                 pointer=f"{doc['path']}:L{doc['first']}-L{doc['last']}"))
+                hits.append({"symbol": s, "revision": revision, "excerpt": doc["text"][:650],
+                                 "pointer": f"{doc['path']}:L{doc['first']}-L{doc['last']}"})
             return dict(info, method="trail-symbol", hits=hits)
     model_key = _model_key(directory)
     # A docs-only revision can reuse the vectors when ordered symbol IDs and input text agree.
@@ -851,14 +891,18 @@ def main():
     parser.add_argument("--advisory", choices=["deem"],
                         help="Consult the Deem-4B advisory provider through the landed assess seam")
     parser.add_argument("--protocol", choices=["chat", "systemone"],
-                        help="Advisory transport: llama-server chat (GPU default) or System One typed")
+                        help="Advisory transport: llama-server chat (GPU default) "
+                             "or System One typed")
     parser.add_argument("--endpoint", help="Override the advisory transport endpoint")
-    parser.add_argument("--benchmark-selective", action="store_true", help="Run the selective benchmark")
+    parser.add_argument("--benchmark-selective", action="store_true",
+                        help="Run the selective benchmark")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--semantic-query", help="Return up to three source matches")
     modes.add_argument("--lookup", help="Return source matches and cache provenance")
-    modes.add_argument("--snapshot", action="store_true", help="Save Trail source records without loading ML")
-    modes.add_argument("--prepare-lookup", action="store_true", help="Encode a previously saved Trail snapshot")
+    modes.add_argument("--snapshot", action="store_true",
+                       help="Save Trail source records without loading ML")
+    modes.add_argument("--prepare-lookup", action="store_true",
+                       help="Encode a previously saved Trail snapshot")
     parser.add_argument("--embedding-study", nargs=2, type=Path, metavar=("MINILM_DIR", "BGE_DIR"),
                         help="Run the experimental offline retrieval and routing study")
     args = parser.parse_args()
@@ -868,10 +912,13 @@ def main():
         parser.error("--advisory requires --request and --paths")
     if args.advisory is not None and args.model_directory is not None:
         parser.error("--advisory cannot be combined with a GLiNER checkpoint")
-    if args.semantic_query is not None or args.lookup is not None or args.snapshot or args.prepare_lookup:
+    if (args.semantic_query is not None or args.lookup is not None
+            or args.snapshot or args.prepare_lookup):
         if (args.threads < 1 or args.embedding_study or args.request is not None
-                or args.paths or args.base or args.benchmark_selective or args.advisory is not None):
-            parser.error("--semantic-query requires a local MiniLM directory and optional positive --threads")
+                or args.paths or args.base or args.benchmark_selective
+                or args.advisory is not None):
+            parser.error("--semantic-query requires a local MiniLM directory and optional "
+                         "positive --threads")
         stage = "snapshot" if args.snapshot else "prepare" if args.prepare_lookup else "query"
         result = _lookup(args.lookup if args.lookup is not None else args.semantic_query,
                          args.model_directory, args.threads, stage)
@@ -880,7 +927,8 @@ def main():
     if args.threads < 1:
         parser.error("Expected a positive CPU thread count")
     if args.embedding_study is not None:
-        if any(value is not None for value in (args.model_directory, args.request, args.paths, args.base)) \
+        values = (args.model_directory, args.request, args.paths, args.base)
+        if any(value is not None for value in values) \
                 or args.benchmark_selective or args.advisory is not None:
             parser.error("--embedding-study can only be combined with --threads")
         try:
@@ -901,8 +949,8 @@ def main():
     def load_model():
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
-        from gliner2 import AutoExtractor
         import torch
+        from gliner2 import AutoExtractor
 
         torch.set_num_threads(args.threads)
         start = time.perf_counter()
@@ -955,10 +1003,12 @@ def main():
 
     with inference_mode():
         rows = compare(classify)
-    print(json.dumps(dict(checkpoint=args.model_directory.name, device="cpu", threads=args.threads,
-        load_seconds=round(load_seconds, 2), median_ms=statistics.median(r["milliseconds"] for r in rows),
-        model_correct=sum(r["prediction"] == r["expected"] for r in rows),
-        rules_correct=sum(r["enforced"] == r["expected"] for r in rows), rows=rows), indent=2))
+    print(json.dumps({"checkpoint": args.model_directory.name, "device": "cpu",
+        "threads": args.threads, "load_seconds": round(load_seconds, 2),
+        "median_ms": statistics.median(r["milliseconds"] for r in rows),
+        "model_correct": sum(r["prediction"] == r["expected"] for r in rows),
+        "rules_correct": sum(r["enforced"] == r["expected"] for r in rows),
+        "rows": rows}, indent=2))
 
 
 if __name__ == "__main__":

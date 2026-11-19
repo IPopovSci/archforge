@@ -93,8 +93,9 @@ def test_consults_are_recorded_in_the_decision_log(tmp_path, monkeypatch):
     _stub(monkeypatch, _chat_body("STANDARD"))
     row = h.assess("touch tool.py", ["tool.py"], provider=shadow.DeemAdvisory("chat"))
     assert row["provider"] == "deem-4b-q4km-chat" and row["prediction"] == "STANDARD"
+    logged = json.loads(Path(".harness/decisions.jsonl")
+                        .read_text(encoding="utf-8").splitlines()[0])
     assert row["recommendation"] == "STANDARD" and not row["abstained"]
-    logged = json.loads(Path(".harness/decisions.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert logged["provider"] == "deem-4b-q4km-chat" and logged["prediction"] == "STANDARD"
 
 
@@ -178,7 +179,8 @@ def test_explicit_advisory_request_consults_through_the_seam(tmp_path, monkeypat
     row = json.loads(capsys.readouterr().out)
     assert row["floor"] == "STANDARD" and row["recommendation"] == "FULL"
     assert row["provider"] == "deem-4b-q4km-chat" and row["prediction"] == "FULL"
-    logged = json.loads(Path(".harness/decisions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    logged = json.loads(Path(".harness/decisions.jsonl")
+                        .read_text(encoding="utf-8").splitlines()[0])
     assert logged == row
 
 
@@ -186,7 +188,8 @@ def test_gliner_placement_is_recorded_from_measured_evidence():
     ticket = json.loads((REPO / "tickets/FEAT-DECIDE-ADAPT-001.json").read_text(encoding="utf-8"))
     placement = ticket["requirements"]["REQ-ADAPT-C"]
     assert "GLiNER" in placement and "no routing or capability-ranking role" in placement
-    assert "cheap frequent binary gates" in placement and "pending the same larger suite" in placement
+    assert "cheap frequent binary gates" in placement
+    assert "pending the same larger suite" in placement
     assert ticket["unknowns"] == []
     findings = (REPO / "docs/usage/research-results.md").read_text(encoding="utf-8")
     assert "GLiNER stays installed as the cheap-gate candidate" in findings

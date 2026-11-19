@@ -51,9 +51,8 @@ def module_of(path, modules):
     best, best_len = None, -1
     for index, module in enumerate(modules):
         base = module["path"].rstrip("/")
-        if path == base or path.startswith(base + "/"):
-            if len(base) > best_len:
-                best, best_len = index, len(base)
+        if (path == base or path.startswith(base + "/")) and len(base) > best_len:
+            best, best_len = index, len(base)
     return best
 
 

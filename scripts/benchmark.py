@@ -6,7 +6,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -26,10 +25,12 @@ def load_tasks(path="benchmarks/tasks.json"):
     if not tasks or len(ids) != len(set(ids)):
         raise ValueError("Benchmark tasks require unique nonempty IDs")
     for task in tasks:
-        required = {"id", "profile", "request", "file", "context_query", "test_file", "test_source", "test_command"}
+        required = {"id", "profile", "request", "file", "context_query",
+                    "test_file", "test_source", "test_command"}
         missing = required - task.keys()
         if missing:
-            raise ValueError(f"Benchmark task {task.get('id')} is missing fields: {sorted(missing)}")
+            raise ValueError(f"Benchmark task {task.get('id')} is missing fields: "
+                             f"{sorted(missing)}")
         if task["profile"] not in {"FAST", "STANDARD", "FULL"}:
             raise ValueError(f"Benchmark task {task['id']} has an invalid profile")
         if not re.fullmatch(r"[a-z0-9-]+", task["id"]):
@@ -184,8 +185,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", choices=["codex", "opencode"], default="codex")
     parser.add_argument("--tasks", nargs="+", help="Run only these benchmark task IDs")
-    parser.add_argument("--treatments", nargs="+", choices=TREATMENTS, default=["baseline", "context"])
-    parser.add_argument("--dry-run", action="store_true", help="Validate every seeded task without model calls")
+    parser.add_argument("--treatments", nargs="+", choices=TREATMENTS,
+                        default=["baseline", "context"])
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Validate every seeded task without model calls")
     parser.add_argument("--limit", type=int, help="Run only the first N selected tasks")
     args = parser.parse_args()
     os.environ["HARNESS_CLIENT"] = args.client

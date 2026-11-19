@@ -23,7 +23,7 @@ For FULL, the pipeline is:
 1. An architect — a strong model or a human — authors a typed intent ticket against a small, generated capability catalog, never the whole repository. Requirement IDs and acceptance examples are fixed up front.
 2. `python harness.py compile <ticket>` validates the ticket, checks its components against the fresh Trail graph, and emits an immutable compiled contract with authorized scope, protected obligations and a digest.
 3. The engineer (a medium model, or you) implements in a detached Git worktree at the compiled revision. Material architecture deltas go back for approval before code proceeds.
-4. `python harness.py verify <digest> <attempt> <receipt>`, run from the trusted checkout, checks Git scope and revision, Tach module policy, pytest status and requirement-linked passing tests, and emits a compact review bundle.
+4. `python harness.py verify <digest> <attempt> <receipt>`, run from the trusted checkout, checks Git scope and revision, Tach module policy, pytest status, the default lint row and requirement-linked passing tests, and emits a compact review bundle.
 5. The reviewer approves against the verified evidence. The digest makes the entire run reproducible on any machine.
 
 Every path rechecks the actual diff before finishing: a FAST task that starts touching executable code or a contract is promoted. A public contract change always needs FULL review.
@@ -38,11 +38,12 @@ You do not need to know these tools to use Archforge; this is what they are and 
 | **Trail** (`@trailhq/trail-code`, npm, pinned in `package.json`) | A code-graph search engine that indexes the repository into symbols and their relationships. | Archforge never hands a model the whole repository. `harness.py context <query>` returns a few bounded source excerpts with file-and-line pointers, and every compiled contract carries Trail evidence frozen at its baseline revision. A local patch (`scripts/patch_trail.mjs`, run by `npm ci`) keeps GDScript indexing working. |
 | **pytest** (pip) | The standard Python test runner. | The deterministic test gate: FULL contracts demand requirement-linked passing acceptance tests, so a green suite is the proof, not a model's self-report. |
 | **Pydantic** (pip) | Typed data models for Python. | The ticket, contract, receipt and catalog formats are typed and validated — malformed intent fails schema validation before any model call. |
+| **Ruff** (pip, pinned in `requirements.lock`) | A fast Python linter; `ruff.toml` pins the rule families and the policy-owned allowlist. | The registered `ruff` row runs in every compiled contract for this repository: baseline findings were fixed inside the attempt, never suppressed (ticket `LINT-PY-1`). |
 | **MCP** (pip, `mcp` package) | Model Context Protocol — a stdio standard for connecting tools to agent clients. | `server.py` exposes the same operations as the CLI (route, compile, verify, …) so OpenCode and Codex drive the identical workflow through their MCP support. |
 | **jsonschema** (pip) | JSON schema validation. | Validates structured worker answers during role delegation, such as the bounded engineer edit. |
 | **opencode-ai** (npm) | The OpenCode agent client. | What the launchers and role delegation actually spawn for live architect/engineer/reviewer work. |
 
-How they fit together: Tach defines the module world, Trail retrieves bounded evidence from it, Pydantic freezes approved intent into immutable contracts, and pytest plus the structural checks prove the result. The models only ever supply judgment and implementation. Python tools are pinned in `requirements.lock`, Node tools in `package.json`.
+How they fit together: Tach defines the module world, Trail retrieves bounded evidence from it, Pydantic freezes approved intent into immutable contracts, pytest plus the structural checks prove the result, and Ruff keeps the pipe code itself clean through the same named-check registry. The models only ever supply judgment and implementation. Python tools are pinned in `requirements.lock`, Node tools in `package.json`.
 
 ## Local decision models — advisors, not deciders
 
