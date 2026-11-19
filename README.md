@@ -103,13 +103,12 @@ python harness.py catalog
 python harness.py context "poison damage"
 python harness.py assess "poison damage" fixture/turn_lifecycle.py --base HEAD
 python harness.py schema
-python harness.py compile tickets/FEAT-042.json
 python scripts/demo.py
 ```
 
 FAST records a diff. STANDARD retrieves a bounded context, then runs focused pytest and Tach. Capture the starting commit before edits and run `python harness.py recheck <starting-commit>` before finishing. Assess a request before implementation with `python harness.py assess <request> <paths> [--base <rev>]`: the deterministic floor comes from path rules and observed interface impact, a decision provider votes only inside the ambiguous STANDARD band, and every assessment is recorded under `.harness`.
 
-For FULL, start from a clean committed tree. Give the architect the catalog and ticket schema, resolve unknowns, compile the approved intent and retain the returned digest. Have the engineer describe intended changes and review any material delta before creating an attempt with `git worktree add --detach <path> <compiled-revision>`. Commit the candidate in that worktree, then run verification from the original checkout:
+For FULL, start from a clean committed tree. Give the architect the catalog, ticket schema and the reviewer-controlled acceptance cases, resolve unknowns, then compile the approved intent with the architect's reviewed challenge — `python harness.py compile <ticket>.json --review <review.json>`; compilation refuses FULL-routed work without it — and retain the returned digest. Have the engineer describe intended changes and review any material delta before creating an attempt with `git worktree add --detach <path> <compiled-revision>`. Commit the candidate in that worktree, then run verification from the original checkout:
 
 ```powershell
 python harness.py verify <contract-digest> <attempt-directory> examples/receipt.json

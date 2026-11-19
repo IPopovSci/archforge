@@ -250,10 +250,13 @@ def compile_ticket(ticket, review=None):
         _record({"decision": "intent_review", "ticket": ticket.id,
                  "carried": review.intent_review is not None,
                  "requirement": review.intent_review.example_requirement})
-    elif profile(sorted({modules[c] for c in ticket.components} | {acceptance})) == "FULL":
+    elif profile(sorted(scope)) == "FULL":
         # Routing already sends multi-component and public-contract work to
         # FULL; compilation must not let the same work shed its review
-        # obligation by arriving without the review object.
+        # obligation by arriving without the review object. The gate profiles
+        # the exact scope the task freezes — including the regenerated
+        # catalog a tracked ticket's landing produces — so compilation and
+        # the final recheck of the actual diff classify the same change list.
         raise ValueError("FULL-routed work requires the architect's reviewed challenge")
     task = Task(version=1, ticket=ticket, revision=cat.revision,
                 scope=sorted(scope), review=review,

@@ -32,6 +32,21 @@ def _write_acceptance(attempt, acceptance, body="def test_empty():\n    assert c
     return f"{acceptance}::test_empty"
 
 
+def _review(ticket, revision):
+    # A tracked ticket's landing regenerates its catalog row, which routes
+    # FULL, so its compile carries the architect's reviewed challenge.
+    return harness.ReviewedDelta(
+        version=1, revision=revision, ticket_digest=harness.ticket_digest(ticket),
+        rationale="Approve the tracked ticket's reviewed landing",
+        extra_paths=[], public_api={},
+        intent_review=harness.IntentReview(
+            version=1, affected="Callers reading the item count",
+            preserve="A non-empty collection still counts its items",
+            incomplete="A count that also changes what an empty collection returns",
+            example_requirement=f"REQ-{ticket.id}",
+            example="An empty collection counts zero through the approved change"))
+
+
 def test_tracked_ticket_closes_within_ordinary_scope(project, commit):
     # REQ-FLOW-TRACKED
     ticket = _ticket("PROOF-9", "An empty collection counts zero")
@@ -39,7 +54,7 @@ def test_tracked_ticket_closes_within_ordinary_scope(project, commit):
     Path("tickets/PROOF-9.json").write_text(ticket.model_dump_json())
     harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
     commit(project, "baseline with a tracked ticket")
-    compiled = harness.compile_ticket(ticket)
+    compiled = harness.compile_ticket(ticket, _review(ticket, harness.clean_revision()))
     assert CATALOG.as_posix() in compiled["task"]["scope"]
     attempt = _attempt(project, compiled["task"]["revision"])
     acceptance = compiled["task"]["acceptance_file"]
@@ -143,7 +158,7 @@ def test_demo_outcomes_replay_in_a_disposable_repository(project, commit):
     Path("tickets/DEMO-9.json").write_text(ticket.model_dump_json())
     harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
     commit(project, "defective baseline with a tracked ticket")
-    compiled = harness.compile_ticket(ticket)
+    compiled = harness.compile_ticket(ticket, _review(ticket, harness.clean_revision()))
     contract = compiled["contract"]
     receipt = harness.Receipt(version=1, requirement_test_links={
         f"REQ-{ticket.id}": [f"{compiled['task']['acceptance_file']}::test_empty"]})

@@ -17,6 +17,17 @@ from scripts.demo import commit
 DISTINGUISHING_CASE = "test_staggered_expiry"
 
 
+def _expected_outcome(cases):
+    """The distinguishing case's own assertion is the reviewer-controlled
+    expected outcome. Requiring the approved example to carry it verbatim
+    keeps the record from contradicting the executable behavior it names."""
+    try:
+        return cases.split(f"def {DISTINGUISHING_CASE}", 1)[1].split("assert ", 1)[1].strip()
+    except IndexError:
+        raise ValueError(
+            f"Reviewer-controlled cases lack the {DISTINGUISHING_CASE} case") from None
+
+
 def main():
     base = h.clean_revision()
     folder = Path(".harness/live").resolve() / uuid.uuid4().hex
@@ -36,6 +47,8 @@ def main():
 
     expected = h.Ticket.model_validate_json(Path("tickets/FEAT-042.json").read_bytes())
     receipt = h.Receipt.model_validate_json(Path("examples/receipt.json").read_bytes())
+    cases = Path("examples/test_feat_042.py.in").read_text(encoding="utf-8")
+    outcome = _expected_outcome(cases)
     text = {"type": "string"}
     ticket_fields = h.Ticket.model_json_schema()["properties"]
     ticket_fields["requirements"] = {"type": "object", "additionalProperties": False,
@@ -53,8 +66,11 @@ def main():
         "challenges that ticket before an engineer starts: identify the affected caller or "
         "user, one existing behavior to preserve, one plausible implementation that would "
         "satisfy an incomplete reading of the request, and a distinguishing example that names "
-        "the acceptance case of one requirement ID and rejects it. "
+        "the acceptance case of one requirement ID, carries that case's expected outcome "
+        "from the reviewer-controlled acceptance cases verbatim, and rejects the incomplete "
+        "reading. "
         "Requirement-to-case mapping: " + json.dumps(receipt.requirement_test_links)
+        + "\nReviewer-controlled acceptance cases:\n" + cases
         + "\n" + expected.model_dump_json() + "\nCatalog: " + h.catalog().model_dump_json(),
         fields)
     intent = json.loads(answer)
@@ -73,6 +89,12 @@ def main():
         raise ValueError("The approved challenge must link the staggered expiry case")
     if DISTINGUISHING_CASE not in challenge.example:
         raise ValueError(f"Architect's example does not name the {DISTINGUISHING_CASE} case")
+    # The approved record carries the reviewer-controlled expected outcome
+    # alongside the case ID, so it cannot tell the engineer the opposite of
+    # what the executable case enforces.
+    if outcome not in challenge.example:
+        raise ValueError("Architect's example does not carry the expected outcome of the "
+                         + DISTINGUISHING_CASE + " case: " + outcome)
     review = h.ReviewedDelta(version=1, revision=base, ticket_digest=h.ticket_digest(ticket),
                              rationale="Approved fixture intent carries the architect's challenge",
                              extra_paths=[], public_api={}, intent_review=challenge)
@@ -82,7 +104,6 @@ def main():
         raise ValueError("Compiled task lost the approved intent challenge")
     contract = compiled["contract"]
     source = Path("fixture/combat.py").read_text()
-    cases = Path("examples/test_feat_042.py.in").read_text(encoding="utf-8")
     proposal = json.loads(ask("proposal", "engineer",
         "Return only JSON with two fields: material (boolean) and rationale (string). "
         "Determine whether this fixture needs a public interface, dependency or scope change. "

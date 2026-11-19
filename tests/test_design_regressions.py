@@ -35,12 +35,27 @@ def test_versioned_tickets_match_their_schema_and_filename():
                          ids=["tracked-ticket-catalog", "pytest-class-receipt"])
 def test_full_contract_can_verify_passing_acceptance(project, commit, versioned_ticket):
     # External intent keeps the class-node case independent of catalog status changes.
+    review = None
     if versioned_ticket:
         Path("tickets").mkdir()
         Path("tickets/AUDIT-1.json").write_text(TICKET.model_dump_json())
     harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
     commit(project, "baseline")
-    compiled = harness.compile_ticket(TICKET)
+    if versioned_ticket:
+        # The tracked ticket's landing regenerates its catalog row, which
+        # routes FULL, so the compile carries the architect's challenge.
+        review = harness.ReviewedDelta(
+            version=1, revision=harness.clean_revision(),
+            ticket_digest=harness.ticket_digest(TICKET),
+            rationale="Approve the tracked ticket's reviewed landing",
+            extra_paths=[], public_api={},
+            intent_review=harness.IntentReview(
+                version=1, affected="Callers reading the item count",
+                preserve="A non-empty collection still counts its items",
+                incomplete="A count that also changes what an empty collection returns",
+                example_requirement="REQ-COUNT",
+                example="An empty collection counts zero through the approved change"))
+    compiled = harness.compile_ticket(TICKET, review)
     attempt = project.parent / "attempt"
     harness.git("worktree", "add", "--detach", str(attempt), compiled["task"]["revision"])
     acceptance = compiled["task"]["acceptance_file"]
@@ -164,7 +179,8 @@ def test_unrelated_baseline_failure_cannot_start_a_repair(project, commit, monke
                     "incomplete": "Refresh every active stack's timer on each new application",
                     "example_requirement": "REQ-042-B",
                     "example": "test_staggered_expiry: a stack applied after one turn "
-                               "expires independently, five turns after its own application"}}), {}
+                               "expires independently, five turns after its own "
+                               "application; health == [17, 15, 13, 11, 10, 10]"}}), {}
         if phase == "proposal":
             return json.dumps({"material": False, "rationale": "Behavioral check"}), {}
         raise ValueError("Fixture stops at the first unexpected role request")

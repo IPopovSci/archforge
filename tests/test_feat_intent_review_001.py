@@ -3,9 +3,11 @@
 The architect's challenge rides inside the compiled task, so a fresh
 engineer and final reviewer recover the approved distinction without the
 reviewing session. Reviewed or FULL-routed work cannot compile without the
-challenge, the fixture binds its approved example to the distinguishing
-case and hands both roles the actual expected behavior, older contracts
-stay readable, and FAST and STANDARD entry points keep their cost.
+challenge, compilation and routing agree on the change list — including the
+regenerated catalog a tracked ticket's landing produces — the fixture binds
+its approved example to the distinguishing case with that case's expected
+outcome, the documented daily workflow stays runnable, older contracts stay
+readable, and FAST and STANDARD entry points keep their cost.
 """
 import json
 import runpy
@@ -22,8 +24,11 @@ from scripts import live_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ("test_staggered_expiry: a stack applied after one turn expires "
-           "independently, five turns after its own application.")
+           "independently, five turns after its own application; "
+           "health == [17, 15, 13, 11, 10, 10]")
 WEAK = "Two applications deal two damage on their first shared turn."
+CONTRARY = ("test_staggered_expiry: each new poison application refreshes all "
+            "active timers; both stacks expire together")
 
 TICKET = harness.Ticket(
     version=1, id="AUDIT-2", intent="Return the item count", components=["items"],
@@ -122,6 +127,23 @@ def test_full_routed_work_cannot_compile_without_a_review(project, commit):
         harness.compile_ticket(ticket)
 
 
+def test_compilation_and_routing_agree_on_generated_catalog_changes(project, commit):
+    # A tracked ticket's landing regenerates its catalog row, and the
+    # regenerated catalog routes FULL: compilation must classify the same
+    # change list the final recheck of the actual diff sees, not a subset.
+    Path("tickets").mkdir()
+    Path("tickets/AUDIT-2.json").write_text(TICKET.model_dump_json())
+    harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
+    commit(project, "baseline with a tracked ticket")
+    intended = ["docs/usage/catalog.md", "items.py", "tests/test_audit_2.py"]
+    assert harness.profile(intended) == "FULL"
+    with pytest.raises(ValueError, match="reviewed challenge"):
+        harness.compile_ticket(TICKET)
+    compiled = harness.compile_ticket(TICKET, _review(TICKET, harness.clean_revision()))
+    assert compiled["task"]["scope"] == intended
+    assert harness.profile(compiled["task"]["scope"]) == "FULL"
+
+
 def test_engineer_and_reviewer_receive_the_approved_challenge(project, commit, monkeypatch):
     _fixture_project(project)
     harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
@@ -157,13 +179,35 @@ def test_engineer_and_reviewer_receive_the_approved_challenge(project, commit, m
 
     monkeypatch.setattr(live_fixture, "invoke", answer)
     live_fixture.main()
-    # The architect receives the requirement-to-case mapping it is held to.
+    # The architect receives the requirement-to-case mapping and the
+    # reviewer-controlled cases it is held to, including the expected
+    # outcome of the distinguishing case.
     assert "test_staggered_expiry" in prompts["intent"]
+    assert "health == [17, 15, 13, 11, 10, 10]" in prompts["intent"]
     # The engineer and reviewer recover the approved distinction: the named
     # example and the actual expected behavior of its linked case.
     for phase in ("implementation", "decision"):
         assert EXAMPLE in prompts[phase]
         assert "health == [17, 15, 13, 11, 10, 10]" in prompts[phase]
+
+
+def test_a_contradictory_example_cannot_become_the_approved_record(
+        project, commit, monkeypatch):
+    # The example names the distinguishing case and links the right
+    # requirement, yet states the refresh outcome the case rejects: the
+    # fixture refuses it, so the approved record cannot carry a meaning
+    # opposite to the executable behavior it names.
+    _fixture_project(project)
+    harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
+    commit(project, "baseline without stacking poison")
+
+    def contrary(role, task, prompt, *, schema):
+        return json.dumps({"ticket": json.loads(Path("tickets/FEAT-042.json").read_text()),
+                           "intent_review": _challenge(CONTRARY)}), {}
+
+    monkeypatch.setattr(live_fixture, "invoke", contrary)
+    with pytest.raises(ValueError, match="expected outcome"):
+        live_fixture.main()
 
 
 def test_fast_and_standard_entry_points_keep_their_cost(project, commit):
@@ -189,3 +233,16 @@ def test_pre_feature_contracts_stay_readable():
                         checks=[], evidence=[], review=review)
     loaded = harness.Task.model_validate_json(task.model_dump_json())
     assert loaded.review.intent_review is None
+
+
+def test_the_documented_compile_invocation_stays_runnable():
+    # The daily workflow must not advertise a bare compile the gate refuses:
+    # every documented compile carries the reviewed challenge, and the
+    # shipped demo replays a complete reviewed invocation.
+    section = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = section.split("## Daily workflow", 1)[1].split("\n## ", 1)[0]
+    bare = [line.strip() for line in section.splitlines()
+            if "harness.py compile" in line and "--review" not in line]
+    assert not bare, bare
+    assert "--review" in section
+    assert "python scripts/demo.py" in section
