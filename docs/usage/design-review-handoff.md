@@ -15,7 +15,12 @@
 > (FEAT-LANGUAGE-ADAPTER-001) closed with the language-adapter boundary
 > documented in docs/usage/godot.md: convention-policy ownership, the
 > extension-dispatched surface digest, the shared native case report and the
-> convention-composed default checks. Receipts and verify
+> convention-composed default checks. Its first closure (`e48c70e`) was
+> reopened by the first external review round with six findings — a routing
+> crash in projects without a Tach policy, attempt-relative adapter paths,
+> incomplete surface fingerprints, partially admitted rejected reports,
+> cross-producer link satisfaction and unrelated skips failing contracts —
+> and repaired through FIX-LANGUAGE-ADAPTER-001. Receipts and verify
 > evidence are retained under `.harness/closures/`, and the demo replays its
 > full course green. Remaining work: ORCH-1, and one
 > nonblocking maintenance risk from the final review: the

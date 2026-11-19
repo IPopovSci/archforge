@@ -4,7 +4,6 @@ evidence adapters, exercised through a disposable synthetic GDScript project
 with no Python module, Tach policy or pytest of its own."""
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +13,6 @@ import pytest
 import harness as h
 
 REPO = Path(__file__).resolve().parents[1]
-ADAPTER = REPO / "scripts" / "godot_check.py"
 
 COUNTER = ("class_name GCounter\n"
            "extends Node\n"
@@ -44,20 +42,19 @@ def _commit(message):
 
 def _game(root):
     """A minimal synthetic GDScript project: one owned native component, the
-    components and cases tables, a vendored adapter script and stubbed native
-    tooling — no Python module, Tach policy or pytest of its own."""
+    components and cases tables and stubbed native tooling — no Python
+    module, Tach policy, pytest or vendored adapter script of its own; the
+    registered checks resolve their scripts from the Archforge installation."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "src").mkdir()
     (root / "tests").mkdir()
-    (root / "scripts").mkdir()
-    (root / ".gitignore").write_text(".harness/\ngraft/\nscripts/\n__pycache__/\n"
+    (root / ".gitignore").write_text(".harness/\ngraft/\n__pycache__/\n"
                                       ".pytest_cache/\n.ruff_cache/\n")
     (root / "godot.toml").write_text(
         '[[modules]]\npath = "src"\ndepends_on = []\n\n'
         '[components]\n"game.counter" = "src/counter.gd"\n\n'
         '[cases]\ncommand = ["gdselftest", "--report", "{report}"]\n')
     (root / "src" / "counter.gd").write_text(COUNTER, encoding="utf-8")
-    shutil.copyfile(ADAPTER, root / "scripts" / "godot_check.py")
     h.git("init", "-q", cwd=root)
 
 

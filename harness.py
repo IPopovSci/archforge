@@ -135,6 +135,24 @@ def _native_components():
     return components
 
 
+def _owned_source_files():
+    """Files owned by root policies: Tach module files plus convention
+    [components] rows — the ownership the catalog resolves and routing
+    trusts. A policy row the catalog would reject is simply unowned here;
+    compilation is the gate that refuses it."""
+    owned = set()
+    if Path("tach.toml").is_file():
+        policy = tomllib.loads(Path("tach.toml").read_text(encoding="utf-8"))
+        owned |= {row["path"].replace(".", "/") + ".py"
+                  for row in policy["modules"]}
+    for name in LANGUAGE_POLICIES:
+        if Path(name).is_file():
+            policy = tomllib.loads(Path(name).read_text(encoding="utf-8"))
+            owned |= {source for source in policy.get("components", {}).values()
+                      if isinstance(source, str)}
+    return owned
+
+
 def catalog():
     revision = clean_revision()
     if not Path("tach.toml").is_file() and not any(
@@ -221,13 +239,18 @@ def check_commands(report, cases=None):
     return {
         "tach": [str(tach), "check"],
         "pytest": [sys.executable, "-m", "pytest", "-q", "--junitxml", str(report)],
-        "doc_gates": [sys.executable, "scripts/doc_catalog.py", "check", "."],
-        "godot_boundaries": [sys.executable, "scripts/godot_boundaries.py", ".",
+        # Registered rows resolve their adapter scripts from the Archforge
+        # installation, not from the candidate: a verified attempt is never
+        # required to vendor this repository's tooling.
+        "doc_gates": [sys.executable, str(INSTALL / "scripts/doc_catalog.py"),
+                      "check", "."],
+        "godot_boundaries": [sys.executable,
+                             str(INSTALL / "scripts/godot_boundaries.py"), ".",
                              "--policy", "godot.toml"],
         "ruff": [str(ruff), "check", ".", "--config", "ruff.toml"],
-        "gdlint": [sys.executable, "scripts/godot_check.py", "lint", ".",
+        "gdlint": [sys.executable, str(INSTALL / "scripts/godot_check.py"), "lint", ".",
                    "--policy", "godot.toml"],
-        "godot_cases": [sys.executable, "scripts/godot_check.py", "cases", ".",
+        "godot_cases": [sys.executable, str(INSTALL / "scripts/godot_check.py"), "cases", ".",
                         "--policy", "godot.toml", "--report", str(cases)],
     }
 
@@ -344,9 +367,8 @@ def profile(paths):
         # and run; ordinary new test files stay on the lightweight path.
         return "FULL"
     components = {p for p in paths if not p.startswith("tests/")}
-    policy = tomllib.loads(Path("tach.toml").read_text())
-    owned = {m["path"].replace(".", "/") + ".py" for m in policy["modules"]}
-    if len(components) <= 1 and components <= owned and all(p.endswith(".py") for p in paths):
+    if (len(components) <= 1 and components <= _owned_source_files()
+            and all(p.startswith("tests/") or p in components for p in paths)):
         return "STANDARD"
     return "FULL"
 
@@ -415,7 +437,7 @@ def _surface_commands():
     """Public-surface adapters by file extension: the harness fingerprints
     Python in-core and delegates a language-convention extension to its
     adapter script, which reads the source on stdin and prints the digest."""
-    return {".gd": [sys.executable, "scripts/godot_check.py", "surface"]}
+    return {".gd": [sys.executable, str(INSTALL / "scripts/godot_check.py"), "surface"]}
 
 
 def surface_digest(path, source):
@@ -479,9 +501,10 @@ def _removed_acceptance(base, paths):
         except ValidationError:
             removed |= deletions  # fail closed: an unreadable ticket may own it
             continue
-        acceptance = "tests/test_" + ticket.id.lower().replace("-", "_") + ".py"
-        if acceptance in deletions:
-            removed.add(acceptance)
+        # Acceptance files exist per language: match every extension the
+        # ticket's components could produce, not only the Python one.
+        stem = "tests/test_" + ticket.id.lower().replace("-", "_") + "."
+        removed.update(deletion for deletion in deletions if deletion.startswith(stem))
     return removed
 
 
@@ -500,8 +523,8 @@ def recheck(base):
             before = run("git", "show", f"{base}:{path}", check=False)
             try:
                 after = Path(path).read_text(encoding="utf-8") if Path(path).exists() else ""
-                changed = public_api_digest(before.stdout) != public_api_digest(after)
-            except (SyntaxError, UnicodeError):
+                changed = surface_digest(path, before.stdout) != surface_digest(path, after)
+            except (SyntaxError, UnicodeError, ValueError):
                 changed = True
             if changed:
                 result.update(choice="FULL", scores={"FULL": 1},
@@ -517,13 +540,13 @@ def _observed_impact(base):
     if _removed_acceptance(base, diff_paths(base)):
         return "FULL"
     for path in diff_paths(base):
-        if not path.endswith(".py") or path.startswith("tests/"):
+        if path.startswith("tests/"):
             continue
         before = run("git", "show", f"{base}:{path}", check=False)
         try:
             after = Path(path).read_text(encoding="utf-8") if Path(path).exists() else ""
-            changed = public_api_digest(before.stdout) != public_api_digest(after)
-        except (SyntaxError, UnicodeError):
+            changed = surface_digest(path, before.stdout) != surface_digest(path, after)
+        except (SyntaxError, UnicodeError, ValueError):
             changed = True
         if changed:
             return "FULL"
@@ -610,8 +633,9 @@ def verify(contract, attempt, receipt):
     links = receipt.requirement_test_links
     if set(links) != set(task.ticket.requirements):
         problems.append("Requirement IDs differ from the compiled contract")
-    tests = {}
-    skipped = []
+    tests, skipped = {}, []
+    junit, native = {}, {}
+    junit_skipped, native_skipped = [], []
     checks = {}
     if not problems:
         with tempfile.TemporaryDirectory() as tmp:
@@ -643,32 +667,38 @@ def verify(contract, attempt, receipt):
                                if (Path(attempt) / key.split("::")[0]).is_file()]
                     is_skipped = case.find("skipped") is not None
                     for key in (present or keys[-1:]):
-                        tests[key] = not any(case.find(x) is not None
+                        junit[key] = not any(case.find(x) is not None
                                              for x in ("error", "skipped", "failure"))
                         if is_skipped:
-                            skipped.append(key)
+                            junit_skipped.append(key)
             cases_report = report.with_suffix(".cases.json")
             if cases_report.exists():
-                # A native evidence row wrote its case report: fold it into
-                # the same structures as the pytest junit, so requirement
-                # links resolve native case ids with identical passing,
-                # failing and absent semantics. The row's own exit code is
-                # the malformed-report gate; this harvest only reads it.
+                # A native evidence row wrote its case report. Validate the
+                # whole report before admitting anything: a report the
+                # adapter rejects can neither satisfy a link nor establish a
+                # defect, so one malformed entry cannot smuggle in the
+                # observations beside it. The row's own exit code is the
+                # malformed-report gate; this harvest only reads valid ones.
                 try:
                     rows = json.loads(
                         cases_report.read_text(encoding="utf-8"))["cases"]
                 except (OSError, ValueError, TypeError, KeyError):
-                    rows = []
-                for row in rows if isinstance(rows, list) else ():
-                    if not isinstance(row, dict):
-                        continue
-                    node, status = row.get("id"), row.get("status")
-                    if (not isinstance(node, str) or not node
-                            or status not in ("passed", "failed", "skipped")):
-                        continue
-                    tests[node] = status == "passed"
-                    if status == "skipped":
-                        skipped.append(node)
+                    rows = None
+                if (isinstance(rows, list) and all(isinstance(row, dict)
+                        and isinstance(row.get("id"), str) and row["id"]
+                        and row.get("status") in ("passed", "failed", "skipped")
+                        for row in rows)
+                        and len({row["id"] for row in rows}) == len(rows)):
+                    for row in rows:
+                        native[row["id"]] = row["status"] == "passed"
+                        if row["status"] == "skipped":
+                            native_skipped.append(row["id"])
+            # Requirement links bind to the evidence producer of the acceptance
+            # file: a native case report cannot satisfy a Python acceptance case,
+            # and pytest cannot satisfy a native one.
+            tests, skipped = ((junit, junit_skipped)
+                              if task.acceptance_file.endswith(".py")
+                              else (native, native_skipped))
             for req, nodes in links.items():
                 if not nodes or not all(n.startswith(task.acceptance_file + "::")
                                        and tests.get(n) for n in nodes):

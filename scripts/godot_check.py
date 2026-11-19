@@ -21,7 +21,8 @@ closed when gdlint is not on PATH, and propagates gdlint's exit code:
 
 The ``surface`` subcommand is the adapter's public-surface fingerprint for
 FEAT-LANGUAGE-ADAPTER-001: it reads a GDScript file (or stdin) and prints the
-SHA-256 of its public declarations, so a review approves a native interface
+SHA-256 of its public surface as complete class-scope declarations (including
+multiline signatures), so a review approves a native interface
 change with the same digest flow Python uses (``harness.py api-digest``
 dispatches here for ``.gd`` files):
 
@@ -31,8 +32,8 @@ The ``cases`` subcommand is the native evidence row: the project's policy
 declares its own case command in ``[cases]`` with a ``{report}`` placeholder;
 the adapter substitutes the harness-controlled report path, runs the command,
 validates the shared case report (``{"cases": [{"id", "status"}]}``), and
-exits nonzero when the runner fails, any case fails, or the report is missing
-or malformed:
+exits nonzero when the runner fails, a case fails, or the report is missing
+or malformed. Skipped cases are counted in the success line, never failed:
 
     python scripts/godot_check.py cases <project> --policy godot.toml --report <path>
 """
@@ -49,14 +50,9 @@ from pathlib import Path
 
 TAIL = 3000
 
-GD_SURFACE = (
-    re.compile(r"^\s*class_name\b.*", re.MULTILINE),
-    re.compile(r"^\s*extends\b.*", re.MULTILINE),
-    re.compile(r"^\s*(?:static\s+)?func\b.*", re.MULTILINE),
-    re.compile(r"^\s*signal\b.*", re.MULTILINE),
-    re.compile(r"^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:var|const)\b.*",
-               re.MULTILINE),
-)
+GD_DECLARATION = re.compile(r"(?:class_name|extends|class|(?:static\s+)?func|signal"
+                            r"|@[A-Za-z_]\w*|var|const)\b")
+GD_BRACKET = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 GD_COMMENT = re.compile(r"#.*")
 GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal)\s+_")
 
@@ -110,18 +106,52 @@ def lint(project, policy="godot.toml"):
     return result["exit"]
 
 
+def _bracket_depth(text):
+    """Net open brackets of a declaration fragment. A bracket inside a
+    string keeps the block open, which over-approximates toward review
+    rather than missing a declaration."""
+    return sum(GD_BRACKET.get(ch, 0) for ch in text)
+
+
+def _surface_blocks(source):
+    """Complete class-scope declaration blocks: a top-level declaration
+    and its bracket continuations, comments stripped and whitespace
+    folded. Indented lines are member bodies — never surface."""
+    blocks, block, depth = [], [], 0
+    for raw in source.splitlines():
+        line = GD_COMMENT.sub("", raw)
+        if depth > 0:
+            block.append(line.strip())
+            depth = max(0, depth + _bracket_depth(line))
+            if depth == 0:
+                blocks.append(" ".join(block))
+                block = []
+            continue
+        if not line.strip() or raw[:1].isspace():
+            if block:
+                blocks.append(" ".join(block))
+                block = []
+            continue
+        if block:
+            blocks.append(" ".join(block))
+            block = []
+        if GD_DECLARATION.match(line.strip()):
+            block = [line.strip()]
+            depth = _bracket_depth(line)
+    if block:
+        blocks.append(" ".join(block))
+    return blocks
+
+
 def surface(source):
-    """SHA-256 over a GDScript file's public surface: class_name, extends,
-    function signatures, signals and public var/const declaration lines,
-    with bodies, comments and private (_-prefixed) members ignored. Mirrors
-    public_api_digest: a stable fingerprint for review approval, with the
-    same deliberate bias toward review on unusual lines."""
-    text = "\n".join(GD_COMMENT.sub("", line) for line in source.splitlines())
-    entries = set()
-    for pattern in GD_SURFACE:
-        entries.update(match.group(0).strip() for match in pattern.finditer(text))
-    payload = json.dumps(sorted(entry for entry in entries
-                                if not GD_PRIVATE.search(entry)))
+    """SHA-256 over a GDScript file's public surface: complete class-scope
+    declarations — class_name, extends, class, func signatures (including
+    multiline parameter lists), signals and public var/const lines — with
+    comments, member bodies and _-prefixed members ignored. Mirrors
+    public_api_digest: a stable fingerprint for review approval, biased
+    toward review on unusual text rather than toward silence."""
+    payload = json.dumps(sorted(block for block in _surface_blocks(source)
+                                if not GD_PRIVATE.search(block)))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -131,8 +161,11 @@ def cases(project, policy="godot.toml", report=None):
     declares the command with a ``{report}`` placeholder; the adapter
     substitutes the harness-controlled report path, runs the command in the
     project, validates the report shape, and exits nonzero when the runner
-    fails, any case fails, or the report is missing or malformed — fail
-    closed, exactly like a pytest run that wrote no report."""
+    fails, a case fails, or the report is missing or malformed — fail
+    closed, exactly like a pytest run that wrote no report. Skipped cases
+    are counted, never failed: like pytest, a skip alone is not a contract
+    failure, and requirement-link validation refuses a skip a receipt
+    actually depends on."""
     policy_path = Path(policy)
     if not policy_path.is_absolute():
         policy_path = Path(project) / policy_path
@@ -173,7 +206,7 @@ def cases(project, policy="godot.toml", report=None):
     if not isinstance(rows, list):
         print(f"[FAIL] case report {report}: 'cases' must be a list")
         return 1
-    seen, failed = set(), 0
+    seen, failed, skipped = set(), 0, 0
     for row in rows:
         if not isinstance(row, dict):
             print(f"[FAIL] case report {report}: entry {row!r} is not an object")
@@ -188,14 +221,16 @@ def cases(project, policy="godot.toml", report=None):
             print(f"[FAIL] case report {report}: duplicate case id {node}")
             return 1
         seen.add(node)
-        failed += status != "passed"
+        failed += status == "failed"
+        skipped += status == "skipped"
     if result["exit"] != 0:
         print(f"[FAIL] the declared case command exited {result['exit']}")
         return 1
     if failed:
         print(f"[FAIL] {failed} native case(s) failed")
         return 1
-    print(f"[OK] {len(rows)} native case(s) observed, all passed")
+    note = f", {skipped} skipped" if skipped else ""
+    print(f"[OK] {len(rows)} native case(s) observed, all ran{note}")
     return 0
 
 

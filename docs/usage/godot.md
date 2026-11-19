@@ -158,26 +158,40 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   sit inside one of the policy's `[[modules]]` paths; the catalog then
   resolves the component exactly like a Tach module, with the Trail graph
   (GDScript indexing above) as observed evidence. A root with neither
-  `tach.toml` nor a language policy fails closed. A ticket whose components
-  all resolve to one native extension gets a native acceptance case file
-  (`test_<id>.gd`) instead of `test_<id>.py`.
+  `tach.toml` nor a language policy fails closed. Routing resolves ownership
+  through the same conventions as the catalog: a single owned native
+  component follows the STANDARD profile rules, a policy row the catalog
+  would reject is simply unowned to routing, and compilation is the gate
+  that refuses it. A ticket whose components all resolve to one native
+  extension gets a native acceptance case file (`test_<id>.gd`) instead of
+  `test_<id>.py`.
+- **Installation-resolved rows.** Every registered script check resolves its
+  adapter script from the Archforge installation (the directory containing
+  `harness.py`), not from the candidate: `doc_gates` runs the installed
+  `scripts/doc_catalog.py`, and `godot_boundaries`, `gdlint` and
+  `godot_cases` run the installed `scripts/godot_check.py`. A verified
+  attempt is never required to vendor adapter scripts.
 - **Public surface.** `python harness.py api-digest <file>` dispatches by
   extension: Python through the AST digest, `.gd` through
-  `scripts/godot_check.py surface` — a fingerprint over `class_name`,
-  `extends`, `func`, `signal` and public `var`/`const` declaration lines,
-  with bodies, comments and `_`-prefixed members ignored and the same bias
-  toward review on unusual lines. Verification reports an unapproved native
-  surface change with the same problem a Python one gets, and a reviewed
-  delta approves it with the adapter's digest.
+  `scripts/godot_check.py surface` — a fingerprint over complete class-scope
+  declarations (including multiline signatures): `class_name`, `extends`,
+  `class`, `func`, `signal` and public `var`/`const` lines, with comments,
+  member bodies and `_`-prefixed members ignored and the same bias toward
+  review on unusual text. Verification reports an unapproved native surface
+  change with the same problem a Python one gets, and a reviewed delta
+  approves it with the adapter's digest.
 - **Evidence.** The registered `godot_cases` row runs the project's declared
   case command — the policy's `[cases]` table with a `{report}` placeholder —
   validates the shared case report it must write
   (`{"cases": [{"id": ..., "status": "passed|failed|skipped"}]}`), and exits
   nonzero when the runner fails, a case fails, or the report is missing or
-  malformed. Verification folds that report into the same structures as the
-  pytest junit, so a receipt's requirement links resolve native case ids
-  (`test_<id>.gd::case_name`) with identical passing, failing and absent
-  semantics — no pytest in the target project. The row rides the
+  malformed; an unrelated skipped case is counted, never failed, while a
+  skipped case the receipt depends on still fails the link. Verification
+  validates that report as a whole before admitting any observation — a
+  report the adapter rejects can neither satisfy a link nor establish a
+  defect — and then binds requirement links to the evidence producer of the
+  acceptance file: a native case report cannot satisfy a Python acceptance
+  case, and pytest cannot satisfy a native one. The row rides the
   `godot.toml` convention by default, alongside `gdlint`.
 - **Compatibility.** Default checks compose by convention: a Tach policy
   brings the Python rows (unchanged for every existing repository), a

@@ -16,7 +16,8 @@ ADAPTER = REPO / "scripts" / "godot_check.py"
 def test_lint_gd_row():
     """LINT-GD-ROW: a named gdlint row exists, mirroring godot_boundaries."""
     commands = h.check_commands(Path("report.xml"))
-    assert commands["gdlint"] == [sys.executable, "scripts/godot_check.py", "lint", ".",
+    assert commands["gdlint"] == [sys.executable,
+                                  str(h.INSTALL / "scripts" / "godot_check.py"), "lint", ".",
                                   "--policy", "godot.toml"]
 
 
