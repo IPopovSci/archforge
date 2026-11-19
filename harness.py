@@ -85,8 +85,12 @@ class Receipt(Record):
 
 
 def run(*args, cwd=None, check=True, input=None):
+    # The timeout is a hang failsafe, not a performance gate: it must
+    # clear the slowest registered row — the full pytest suite a
+    # contract's verification runs — with headroom for the suite's
+    # growth, or verification starts failing on suite size alone.
     result = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8",
-                            errors="replace", timeout=180, input=input)
+                            errors="replace", timeout=600, input=input)
     if check and result.returncode:
         raise ValueError((result.stdout + result.stderr)[-4000:])
     return result
