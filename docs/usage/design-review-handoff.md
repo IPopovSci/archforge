@@ -1,5 +1,16 @@
 # Archforge design review handoff
 
+> **Status follow-up (2026-11-19):** items 1, 2 and 5 below are closed. The six
+> executable failures were fixed in one repair commit (`85df177`) and each ticket
+> then closed through the ordinary FULL workflow — compiled contract, isolated
+> attempt, requirement-linked receipt, all checks green — landing its acceptance
+> file: `7e46bfb` (FEAT-WORKFLOW-PROOFS-001), `5f52e3e`
+> (FEAT-BEHAVIOR-EVIDENCE-001), `c241bf4` (FEAT-TEST-QUALITY-001). Receipts and
+> verify evidence are retained under `.harness/closures/`, the demo replays its
+> full course, and the suite-maintenance policy now lives in
+> `docs/usage/test-suite.md`. Remaining work: item 3 (FEAT-INTENT-REVIEW-001),
+> item 4 (FEAT-LANGUAGE-ADAPTER-001) and ORCH-1.
+
 Start with the normal pytest suite. The review added executable failures at baseline `1fc3d7c`. They belong to the next implementation cycle. On Windows, run the focused file from the repository root with:
 
 ```powershell
