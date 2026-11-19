@@ -178,9 +178,7 @@ def test_unrelated_baseline_failure_cannot_start_a_repair(project, commit, monke
                     "preserve": "Each application deals one additional damage per turn",
                     "incomplete": "Refresh every active stack's timer on each new application",
                     "example_requirement": "REQ-042-B",
-                    "example": "test_staggered_expiry: a stack applied after one turn "
-                               "expires independently, five turns after its own "
-                               "application; health == [17, 15, 13, 11, 10, 10]"}}), {}
+                    "example": live_fixture.EXPECTED_EXAMPLE}}), {}
         if phase == "proposal":
             return json.dumps({"material": False, "rationale": "Behavioral check"}), {}
         raise ValueError("Fixture stops at the first unexpected role request")

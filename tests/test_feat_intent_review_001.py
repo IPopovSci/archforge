@@ -5,9 +5,9 @@ engineer and final reviewer recover the approved distinction without the
 reviewing session. Reviewed or FULL-routed work cannot compile without the
 challenge, compilation and routing agree on the change list — including the
 regenerated catalog a tracked ticket's landing produces — the fixture binds
-its approved example to the distinguishing case with that case's expected
-outcome, the documented daily workflow stays runnable, older contracts stay
-readable, and FAST and STANDARD entry points keep their cost.
+its approved example to the stored reviewer-controlled data, the documented
+daily workflow stays runnable, older contracts stay readable, and FAST and
+STANDARD entry points keep their cost.
 """
 import json
 import runpy
@@ -23,12 +23,20 @@ from fixture import combat
 from scripts import live_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ("test_staggered_expiry: a stack applied after one turn expires "
-           "independently, five turns after its own application; "
-           "health == [17, 15, 13, 11, 10, 10]")
+EXAMPLE = live_fixture.EXPECTED_EXAMPLE
 WEAK = "Two applications deal two damage on their first shared turn."
 CONTRARY = ("test_staggered_expiry: each new poison application refreshes all "
             "active timers; both stacks expire together")
+NEGATED = ("test_staggered_expiry must satisfy: not (health == [17, 15, 13, "
+           "11, 10, 10]). Both stacks expire together")
+DEFECTIVE_COMBAT = '''from dataclasses import replace
+
+from fixture.entities import Entity
+
+
+def apply_poison(entity: Entity) -> Entity:
+    return replace(entity, poison=(5,))
+'''
 
 TICKET = harness.Ticket(
     version=1, id="AUDIT-2", intent="Return the item count", components=["items"],
@@ -53,10 +61,15 @@ def _review(ticket, revision, requirement="REQ-COUNT"):
 def _fixture_project(project):
     for directory in ("fixture", "examples", "tickets"):
         Path(directory).mkdir()
-    for relative in ("fixture/entities.py", "fixture/turn_lifecycle.py", "fixture/combat.py",
+    for relative in ("fixture/entities.py", "fixture/turn_lifecycle.py",
                      "tickets/FEAT-042.json", "examples/receipt.json",
                      "examples/test_feat_042.py.in"):
         shutil.copyfile(ROOT / relative, relative)
+    # The handoff needs a deliberately defective starting poison fixture of
+    # its own: a demo run repairs the checkout's combat.py in its disposable
+    # attempt and then executes this suite there, so the red stage must not
+    # depend on the checkout's file still exhibiting the defect.
+    Path("fixture/combat.py").write_text(DEFECTIVE_COMBAT)
     with Path("tach.toml").open("a") as policy:
         for name in ("entities", "combat", "turn_lifecycle"):
             deps = '["fixture.entities"]' if name != "entities" else "[]"
@@ -179,16 +192,30 @@ def test_engineer_and_reviewer_receive_the_approved_challenge(project, commit, m
 
     monkeypatch.setattr(live_fixture, "invoke", answer)
     live_fixture.main()
-    # The architect receives the requirement-to-case mapping and the
-    # reviewer-controlled cases it is held to, including the expected
-    # outcome of the distinguishing case.
+    # The architect receives the requirement-to-case mapping, the
+    # reviewer-controlled cases and the canonical example it must return.
     assert "test_staggered_expiry" in prompts["intent"]
     assert "health == [17, 15, 13, 11, 10, 10]" in prompts["intent"]
+    assert EXAMPLE in prompts["intent"]
     # The engineer and reviewer recover the approved distinction: the named
     # example and the actual expected behavior of its linked case.
     for phase in ("implementation", "decision"):
         assert EXAMPLE in prompts[phase]
         assert "health == [17, 15, 13, 11, 10, 10]" in prompts[phase]
+
+
+def _rejected_challenge(example, project, commit, monkeypatch, match):
+    _fixture_project(project)
+    harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
+    commit(project, "baseline without stacking poison")
+
+    def rejected(role, task, prompt, *, schema):
+        return json.dumps({"ticket": json.loads(Path("tickets/FEAT-042.json").read_text()),
+                           "intent_review": _challenge(example)}), {}
+
+    monkeypatch.setattr(live_fixture, "invoke", rejected)
+    with pytest.raises(ValueError, match=match):
+        live_fixture.main()
 
 
 def test_a_contradictory_example_cannot_become_the_approved_record(
@@ -197,17 +224,17 @@ def test_a_contradictory_example_cannot_become_the_approved_record(
     # requirement, yet states the refresh outcome the case rejects: the
     # fixture refuses it, so the approved record cannot carry a meaning
     # opposite to the executable behavior it names.
-    _fixture_project(project)
-    harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
-    commit(project, "baseline without stacking poison")
+    _rejected_challenge(CONTRARY, project, commit, monkeypatch,
+                        "reviewer-controlled distinguishing example")
 
-    def contrary(role, task, prompt, *, schema):
-        return json.dumps({"ticket": json.loads(Path("tickets/FEAT-042.json").read_text()),
-                           "intent_review": _challenge(CONTRARY)}), {}
 
-    monkeypatch.setattr(live_fixture, "invoke", contrary)
-    with pytest.raises(ValueError, match="expected outcome"):
-        live_fixture.main()
+def test_a_negated_outcome_cannot_become_the_approved_record(
+        project, commit, monkeypatch):
+    # The stored expected text appears in the example, but inside a
+    # negation: the approved example is the stored data verbatim, so a
+    # negated restatement cannot compile either.
+    _rejected_challenge(NEGATED, project, commit, monkeypatch,
+                        "reviewer-controlled distinguishing example")
 
 
 def test_fast_and_standard_entry_points_keep_their_cost(project, commit):

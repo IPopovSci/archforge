@@ -13,19 +13,36 @@ from scripts.demo import commit
 # The distinguishing case for staggered applications is fixed by the
 # demonstrated ticket: the additive case passes both an independent-expiry
 # and a timer-refresh reading, so only the staggered expiry case carries the
-# approved distinction.
+# approved distinction. The case ID and its expected health sequence are
+# reviewer-controlled data: the compiled example states them, the executable
+# case asserts them, and the fixture checks the two agree.
 DISTINGUISHING_CASE = "test_staggered_expiry"
+EXPECTED_HEALTH = [17, 15, 13, 11, 10, 10]
+EXPECTED_OUTCOME = f"health == {EXPECTED_HEALTH}"
+EXPECTED_EXAMPLE = (f"{DISTINGUISHING_CASE}: a stack applied after one turn expires "
+                    f"independently, five turns after its own application; "
+                    f"expected {EXPECTED_OUTCOME}")
 
 
-def _expected_outcome(cases):
-    """The distinguishing case's own assertion is the reviewer-controlled
-    expected outcome. Requiring the approved example to carry it verbatim
-    keeps the record from contradicting the executable behavior it names."""
+def _case_body(cases):
+    """The distinguishing case's own body, scoped so the stored expected
+    outcome cannot bleed into whichever case follows it."""
     try:
-        return cases.split(f"def {DISTINGUISHING_CASE}", 1)[1].split("assert ", 1)[1].strip()
+        body = cases.split(f"def {DISTINGUISHING_CASE}", 1)[1]
     except IndexError:
         raise ValueError(
             f"Reviewer-controlled cases lack the {DISTINGUISHING_CASE} case") from None
+    return body.split("\ndef ", 1)[0]
+
+
+def _expected_outcome(cases):
+    """Bind the stored reviewer-controlled outcome to the executable case:
+    the distinguishing case must assert exactly the stored health sequence."""
+    body = _case_body(cases)
+    if EXPECTED_OUTCOME not in body:
+        raise ValueError(f"The {DISTINGUISHING_CASE} case does not assert the stored "
+                         f"expected outcome {EXPECTED_OUTCOME}")
+    return EXPECTED_OUTCOME
 
 
 def main():
@@ -48,7 +65,10 @@ def main():
     expected = h.Ticket.model_validate_json(Path("tickets/FEAT-042.json").read_bytes())
     receipt = h.Receipt.model_validate_json(Path("examples/receipt.json").read_bytes())
     cases = Path("examples/test_feat_042.py.in").read_text(encoding="utf-8")
-    outcome = _expected_outcome(cases)
+    # Bind the stored reviewer-controlled outcome to the executable case
+    # before any role runs, so the data the compiled example carries is the
+    # data the distinguishing case asserts.
+    _expected_outcome(cases)
     text = {"type": "string"}
     ticket_fields = h.Ticket.model_json_schema()["properties"]
     ticket_fields["requirements"] = {"type": "object", "additionalProperties": False,
@@ -65,12 +85,12 @@ def main():
         "IDs, requirements and scope exactly; write the objective concisely. The intent_review "
         "challenges that ticket before an engineer starts: identify the affected caller or "
         "user, one existing behavior to preserve, one plausible implementation that would "
-        "satisfy an incomplete reading of the request, and a distinguishing example that names "
-        "the acceptance case of one requirement ID, carries that case's expected outcome "
-        "from the reviewer-controlled acceptance cases verbatim, and rejects the incomplete "
-        "reading. "
+        "satisfy an incomplete reading of the request, and the distinguishing example, which "
+        "must be returned verbatim as given below so the approved record carries the stored "
+        "case ID and expected health sequence exactly. "
         "Requirement-to-case mapping: " + json.dumps(receipt.requirement_test_links)
         + "\nReviewer-controlled acceptance cases:\n" + cases
+        + "\nDistinguishing example to return verbatim:\n" + EXPECTED_EXAMPLE
         + "\n" + expected.model_dump_json() + "\nCatalog: " + h.catalog().model_dump_json(),
         fields)
     intent = json.loads(answer)
@@ -82,19 +102,17 @@ def main():
         raise ValueError("Architect linked the distinguishing example to an unknown requirement")
     # The approved example is bound to the distinguishing case: the challenge
     # must target the requirement whose staggered expiry case rejects the
-    # incomplete reading, and name that case, so an example the incomplete
-    # reading also satisfies cannot stand in.
+    # incomplete reading, and link the stored case ID.
     linked = receipt.requirement_test_links.get(challenge.example_requirement, [])
     if not any(node.rsplit("::", 1)[-1] == DISTINGUISHING_CASE for node in linked):
         raise ValueError("The approved challenge must link the staggered expiry case")
-    if DISTINGUISHING_CASE not in challenge.example:
-        raise ValueError(f"Architect's example does not name the {DISTINGUISHING_CASE} case")
-    # The approved record carries the reviewer-controlled expected outcome
-    # alongside the case ID, so it cannot tell the engineer the opposite of
-    # what the executable case enforces.
-    if outcome not in challenge.example:
-        raise ValueError("Architect's example does not carry the expected outcome of the "
-                         + DISTINGUISHING_CASE + " case: " + outcome)
+    # The approved record is the stored reviewer-controlled example itself:
+    # case ID and expected health sequence as data, so no prose reading —
+    # negated, reordered or otherwise — can state the opposite of what the
+    # executable case asserts and still compile.
+    if challenge.example != EXPECTED_EXAMPLE:
+        raise ValueError("The approved example must be the reviewer-controlled "
+                         "distinguishing example: " + EXPECTED_EXAMPLE)
     review = h.ReviewedDelta(version=1, revision=base, ticket_digest=h.ticket_digest(ticket),
                              rationale="Approved fixture intent carries the architect's challenge",
                              extra_paths=[], public_api={}, intent_review=challenge)
