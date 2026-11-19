@@ -2,9 +2,10 @@
 
 The architect's challenge rides inside the compiled task, so a fresh
 engineer and final reviewer recover the approved distinction without the
-reviewing session. Reviewed work cannot compile without the challenge,
-older contracts stay readable, and FAST and STANDARD entry points keep
-their cost.
+reviewing session. Reviewed or FULL-routed work cannot compile without the
+challenge, the fixture binds its approved example to the distinguishing
+case and hands both roles the actual expected behavior, older contracts
+stay readable, and FAST and STANDARD entry points keep their cost.
 """
 import json
 import runpy
@@ -102,11 +103,23 @@ def test_the_linked_example_rejects_the_incomplete_reading(monkeypatch):
     runpy.run_path(str(template))["test_staggered_expiry"]()
 
 
-def _challenge(example):
+def _challenge(example, requirement="REQ-042-B"):
     return {"version": 1, "affected": "A caller staggering poison applications",
             "preserve": "Each application deals one additional damage per turn",
             "incomplete": "Refresh every active stack's timer on each new application",
-            "example_requirement": "REQ-042-B", "example": example}
+            "example_requirement": requirement, "example": example}
+
+
+def test_full_routed_work_cannot_compile_without_a_review(project, commit):
+    # Routing sends two-component work to FULL; compilation must not let the
+    # same work shed its review obligation by arriving without the review.
+    harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
+    commit(project, "baseline")
+    ticket = TICKET.model_copy(update={"components": ["items", "scripts.doc_catalog"]})
+    intended = ["items.py", "scripts/doc_catalog.py", "tests/test_audit_2.py"]
+    assert harness.profile(intended) == "FULL"
+    with pytest.raises(ValueError, match="reviewed challenge"):
+        harness.compile_ticket(ticket)
 
 
 def test_engineer_and_reviewer_receive_the_approved_challenge(project, commit, monkeypatch):
@@ -114,14 +127,16 @@ def test_engineer_and_reviewer_receive_the_approved_challenge(project, commit, m
     harness.run(sys.executable, "scripts/doc_catalog.py", "render", ".")
     commit(project, "baseline without stacking poison")
 
-    # Prose both readings satisfy cannot stand in for the reviewed example:
-    # the fixture rejects it before any engineer starts.
+    # An example linked to the additive case cannot stand in for the reviewed
+    # distinction: both readings satisfy it, so the fixture rejects the
+    # challenge before any engineer starts.
     def weak(role, task, prompt, *, schema):
         return json.dumps({"ticket": json.loads(Path("tickets/FEAT-042.json").read_text()),
-                          "intent_review": _challenge(WEAK)}), {}
+                           "intent_review": _challenge("test_additive: " + WEAK,
+                                                      "REQ-042-A")}), {}
 
     monkeypatch.setattr(live_fixture, "invoke", weak)
-    with pytest.raises(ValueError, match="linked acceptance case"):
+    with pytest.raises(ValueError, match="staggered expiry case"):
         live_fixture.main()
 
     prompts = {}
@@ -142,8 +157,13 @@ def test_engineer_and_reviewer_receive_the_approved_challenge(project, commit, m
 
     monkeypatch.setattr(live_fixture, "invoke", answer)
     live_fixture.main()
-    assert EXAMPLE in prompts["implementation"]
-    assert EXAMPLE in prompts["decision"]
+    # The architect receives the requirement-to-case mapping it is held to.
+    assert "test_staggered_expiry" in prompts["intent"]
+    # The engineer and reviewer recover the approved distinction: the named
+    # example and the actual expected behavior of its linked case.
+    for phase in ("implementation", "decision"):
+        assert EXAMPLE in prompts[phase]
+        assert "health == [17, 15, 13, 11, 10, 10]" in prompts[phase]
 
 
 def test_fast_and_standard_entry_points_keep_their_cost(project, commit):

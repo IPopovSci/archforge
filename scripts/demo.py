@@ -18,7 +18,19 @@ def commit(tree, message):
 def main():
     base = h.clean_revision()
     ticket = h.Ticket.model_validate_json(Path("tickets/FEAT-042.json").read_bytes())
-    compiled = h.compile_ticket(ticket)
+    # The poison replay spans two components, so its route is FULL and the
+    # compile carries the architect's approved challenge into the task.
+    review = h.ReviewedDelta(version=1, revision=base, ticket_digest=h.ticket_digest(ticket),
+        rationale="Approve the synthetic poison replay with its reviewed distinction",
+        extra_paths=[], public_api={},
+        intent_review=h.IntentReview(version=1,
+            affected="A caller staggering poison applications",
+            preserve="Each application deals one additional damage per turn",
+            incomplete="Refresh every active stack's timer on each new application",
+            example_requirement="REQ-042-B",
+            example="test_staggered_expiry: a stack applied after one turn expires "
+                    "independently, five turns after its own application"))
+    compiled = h.compile_ticket(ticket, review)
     contract = compiled["contract"]
     receipt = h.Receipt.model_validate_json(Path("examples/receipt.json").read_bytes())
     folder = Path(".harness/runs").resolve() / uuid.uuid4().hex

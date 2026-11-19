@@ -10,6 +10,12 @@ import harness as h
 from scripts.codex_role import invoke
 from scripts.demo import commit
 
+# The distinguishing case for staggered applications is fixed by the
+# demonstrated ticket: the additive case passes both an independent-expiry
+# and a timer-refresh reading, so only the staggered expiry case carries the
+# approved distinction.
+DISTINGUISHING_CASE = "test_staggered_expiry"
+
 
 def main():
     base = h.clean_revision()
@@ -48,7 +54,9 @@ def main():
         "user, one existing behavior to preserve, one plausible implementation that would "
         "satisfy an incomplete reading of the request, and a distinguishing example that names "
         "the acceptance case of one requirement ID and rejects it. "
-        + expected.model_dump_json() + "\nCatalog: " + h.catalog().model_dump_json(), fields)
+        "Requirement-to-case mapping: " + json.dumps(receipt.requirement_test_links)
+        + "\n" + expected.model_dump_json() + "\nCatalog: " + h.catalog().model_dump_json(),
+        fields)
     intent = json.loads(answer)
     ticket = h.Ticket.model_validate(intent["ticket"])
     if ticket.model_copy(update={"intent": expected.intent}) != expected:
@@ -56,12 +64,15 @@ def main():
     challenge = h.IntentReview.model_validate(intent["intent_review"])
     if challenge.example_requirement not in expected.requirements:
         raise ValueError("Architect linked the distinguishing example to an unknown requirement")
-    # The approved example is bound to the linked acceptance case: it must
-    # name the node whose behavior enforces the distinction, so prose both
-    # readings satisfy cannot stand in for the reviewed example.
+    # The approved example is bound to the distinguishing case: the challenge
+    # must target the requirement whose staggered expiry case rejects the
+    # incomplete reading, and name that case, so an example the incomplete
+    # reading also satisfies cannot stand in.
     linked = receipt.requirement_test_links.get(challenge.example_requirement, [])
-    if not any(node.rsplit("::", 1)[-1] in challenge.example for node in linked):
-        raise ValueError("Architect's example does not name the linked acceptance case")
+    if not any(node.rsplit("::", 1)[-1] == DISTINGUISHING_CASE for node in linked):
+        raise ValueError("The approved challenge must link the staggered expiry case")
+    if DISTINGUISHING_CASE not in challenge.example:
+        raise ValueError(f"Architect's example does not name the {DISTINGUISHING_CASE} case")
     review = h.ReviewedDelta(version=1, revision=base, ticket_digest=h.ticket_digest(ticket),
                              rationale="Approved fixture intent carries the architect's challenge",
                              extra_paths=[], public_api={}, intent_review=challenge)
@@ -71,6 +82,7 @@ def main():
         raise ValueError("Compiled task lost the approved intent challenge")
     contract = compiled["contract"]
     source = Path("fixture/combat.py").read_text()
+    cases = Path("examples/test_feat_042.py.in").read_text(encoding="utf-8")
     proposal = json.loads(ask("proposal", "engineer",
         "Return only JSON with two fields: material (boolean) and rationale (string). "
         "Determine whether this fixture needs a public interface, dependency or scope change. "
@@ -94,7 +106,8 @@ def main():
     answer = ask("implementation", "engineer",
         "Return only JSON with a single string field named source containing the complete updated "
         "fixture/combat.py. Keep the public API and imports. Use only supplied input and no tools. "
-        + json.dumps(compiled["task"]) + "\nCurrent file:\n" + source, {"source": text})
+        + json.dumps(compiled["task"]) + "\nCurrent file:\n" + source
+        + "\nReviewer-controlled acceptance cases:\n" + cases, {"source": text})
     candidate = json.loads(answer)["source"]
     (tree / "fixture/combat.py").write_text(candidate, encoding="utf-8")
     commit(tree, "Implement the approved poison fixture intent")
@@ -104,9 +117,10 @@ def main():
         raise ValueError(result["problems"])
     diff = h.git("diff", base, result["revision"], "--", cwd=tree)
     answer = ask("decision", "reviewer", "Review the supplied intent, passing evidence, "
-        "proposal and diff. Use only supplied input, no tools. Return only JSON with "
-        "verdict (approve or revise) and reason. "
-        + json.dumps([result, proposal, diff]),
+        "proposal, diff and the reviewer-controlled acceptance cases. Use only supplied input, "
+        "no tools. Return only JSON with verdict (approve or revise) and reason. "
+        + json.dumps([result, proposal, diff])
+        + "\nReviewer-controlled acceptance cases:\n" + cases,
         {"verdict": {"type": "string", "enum": ["approve", "revise"]}, "reason": text})
     if json.loads(answer).get("verdict") != "approve":
         raise ValueError("Reviewer requested revision")
