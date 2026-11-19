@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-001",
+  "intent": "Repair the six first-round review findings in the language-adapter boundary: routing and compilation must resolve ownership through the same conventions as the catalog, registered adapter scripts must resolve from the Archforge installation, the surface fingerprint must cover complete class-scope declarations, case reports must be validated as a whole before admitting observations, requirement links must bind to the acceptance file's evidence producer, and an unrelated skipped case must not fail its check.",
+  "components": [
+    "harness"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR-ROUTE": "Routing and compilation resolve ownership through the same conventions as the catalog: a project with only a language policy routes its native source changes without a Tach policy, a single owned native component follows the STANDARD profile rules, a multi-component native change raises the meaningful FULL-review demand, and the actual-diff recheck promotes an unapproved native surface change.",
+    "REQ-REPAIR-PATHS": "Registered script checks resolve from the Archforge installation, so verification passes in an attempt checkout that never contained the adapter or documentation scripts.",
+    "REQ-REPAIR-SURFACE": "The public-surface fingerprint covers complete class-scope declarations: a parameter change inside a multiline signature flips the digest, and renaming a function-local variable does not.",
+    "REQ-REPAIR-EVIDENCE": "A case report is validated as a whole before any observation is admitted: a report the adapter rejects can neither satisfy a link nor establish a defect, while failed cases from structurally valid reports remain visible exactly like failing pytest nodes.",
+    "REQ-REPAIR-OWNER": "Requirement links bind to the evidence producer of the acceptance file: a native case report cannot satisfy a missing pytest case, and pytest results cannot satisfy a native one.",
+    "REQ-REPAIR-SKIP": "An unrelated skipped native case does not fail its check, while a skipped case the receipt depends on still fails the link."
+  },
+  "unknowns": []
+}
