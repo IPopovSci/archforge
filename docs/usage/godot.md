@@ -128,6 +128,21 @@ deterministic gate. Style tooling is validated in the experimental
 `.harness/decision-env` and is deliberately absent from the locked harness
 environment.
 
+**Registered gate (LINT-GD-1).** `gdlint` is now a named check row:
+`scripts/godot_check.py lint <project> --policy godot.toml` scopes the lint to
+the `.gd` files the boundary policy covers, resolves the tool on PATH, fails
+closed when it is unavailable, and propagates the tool's exit code. Any
+compiled contract whose project carries the root `godot.toml` convention runs
+the row by default; contracts without the convention never gain the gate
+implicitly. The posture above is revised explicitly by that reviewed ticket —
+not silently: gdtoolkit remains absent from the locked harness environment,
+and a target project installs it into its own verifying environment. The
+fixture `.gd` files pass gdlint 4.5.0 — one incidental definition order in
+`ui_bad.gd` was repaired inside the attempt, leaving every seeded boundary
+violation intact — and a stub-on-PATH acceptance
+test proves scoping, exit propagation and fail-closed behavior without the
+real tool.
+
 
 ## Headless Godot checks
 
@@ -154,9 +169,10 @@ own check script; the adapter stays generic.
 
 ## What is deliberately not done yet
 
-- `verify()` still hardcodes Tach plus pytest checks. Wiring the Godot
-  boundary and headless checks into compiled contracts is a boundary change
-  to the compiler and needs its own reviewed ticket.
+- The check registry is generalized and the `gdlint` row rides the root
+  `godot.toml` convention by default (LINT-GD-1); the Godot boundary gate
+  stays ticket-declared, and wiring the headless selftest into compiled
+  contracts still needs its own reviewed ticket.
 - Multi-ticket dependency plans: `FEAT-DAG-001`.
 - The OpenCode side of the paired benchmark: `BENCH-OPENCODE-001`.
 - Local GPU decision models: `FEAT-DECIDE-LOCAL-001`.

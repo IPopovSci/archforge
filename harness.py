@@ -169,7 +169,19 @@ def check_commands(report):
         "godot_boundaries": [sys.executable, "scripts/godot_boundaries.py", ".",
                              "--policy", "godot.toml"],
         "ruff": [str(ruff), "check", ".", "--config", "ruff.toml"],
+        "gdlint": [sys.executable, "scripts/godot_check.py", "lint", ".",
+                   "--policy", "godot.toml"],
     }
+
+
+def _default_checks():
+    """Repository defaults plus convention-gated language rows: a project that
+    carries the root godot.toml convention gains the gdlint gate, and projects
+    without the convention never gain the gate implicitly."""
+    rows = list(DEFAULT_CHECKS)
+    if Path("godot.toml").is_file():
+        rows.append("gdlint")
+    return rows
 
 
 def compile_ticket(ticket, review=None):
@@ -205,7 +217,7 @@ def compile_ticket(ticket, review=None):
     task = Task(version=1, ticket=ticket, revision=cat.revision,
                 scope=sorted(scope), review=review,
                 acceptance_file=acceptance,
-                checks=list(dict.fromkeys((*DEFAULT_CHECKS, *ticket.checks))),
+                checks=list(dict.fromkeys((*_default_checks(), *ticket.checks))),
                 evidence=_context(ticket.intent, cat))
     if clean_revision() != cat.revision:
         raise ValueError("Source revision changed during compilation.")
