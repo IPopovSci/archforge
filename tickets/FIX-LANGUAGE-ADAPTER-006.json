@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-006",
+  "intent": "Repair the three regressions the round-5 review found in FIX-LANGUAGE-ADAPTER-004's landed changes, opened as a fresh contract because the compiler refuses a ticket whose acceptance file already exists: a bounded edit to a Python file passes with pytest's empty-suite exit 5, a ticket-declared godot_cases check passes while the policy declares no [cases] runner, and GDScript import extraction misses escaped quotes in single-quoted paths, rejects valid same-directory preloads, and counts preloads that appear only in comments.",
+  "components": [
+    "harness",
+    "scripts.codex_role",
+    "scripts.godot_check",
+    "scripts.godot_boundaries"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR6-EDITVERDICT": "The bounded edit verdict requires the row that judges the edited file to have judged it: a Python edit whose pytest suite collects nothing fails the edit in Tach-only and mixed projects alike, while a native edit in a mixed project keeps the empty-suite tolerance and a Python edit with a passing suite keeps passing.",
+    "REQ-REPAIR6-EXPLICITCHECK": "A check the ticket itself declares is an assertion about the project, not a convention default: verification runs declared rows marked, and the native case row fails closed under the marker when the policy declares no [cases] runner, while the unmarked default row keeps riding leniently and a configured runner keeps passing.",
+    "REQ-REPAIR6-IMPORTS": "Script import extraction matches Godot string semantics: quoted preload/load/extends paths survive backslash escapes in either quote style, an import mentioned only in a comment is never an import, and a relative path resolves against the importing script's directory, while the landed round-4 quote-style extraction behaviors stay unchanged."
+  },
+  "unknowns": []
+}
