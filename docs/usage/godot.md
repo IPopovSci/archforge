@@ -83,8 +83,16 @@ references (the one-shot code contains no `preload` at all), plus
 both single- and double-quoted forms (GDScript allows either), and the
 quoted paths survive backslash escapes in either quote style — a GDScript
 string like `'captain\'s_log.gd'` names a real file, so the dependency
-stays visible, and backslash-Unicode escapes (`\uXXXX`/`\UXXXXXXXX`) decode
-in quoted paths to the file Godot actually loads. Extraction runs on
+stays visible, and backslash-Unicode escapes decode in quoted paths to the
+file Godot actually loads: alongside the `\uXXXX` BMP form, the decoder
+accepts Godot's six-digit and eight-digit capital-U escapes and UTF-16
+surrogate pairs, which Godot accepts for astral characters. Script-path
+operands are classified AFTER decoding — Godot accepts escaped spellings
+of every character, including the dot, so an escaped spelling carries
+exactly the plain spelling's boundary verdict — while a non-script
+resource (a scene or image) produces no boundary evidence; the `.gd`
+suffix is checked case-sensitively on the decoded path (Godot style is
+lowercase). Extraction runs on
 comment-free source: an import mentioned only in a comment is speech about
 a dependency rather than the dependency itself, and comment text never
 counts as a class reference either — whole-line or trailing. Relative
@@ -223,8 +231,12 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   every Godot-valid form — comments, blank lines and multiline or
   parenthesized arguments do not break the decorator run — so moving an
   `@export` between properties flips the digest, while an annotation moving
-  together with its member behaves as before; an explicitly exported
-  property stays in the surface even under a private `_`-prefixed name (the
+  together with its member behaves as before; an inline-decorated
+  declaration (`@onready var health: int = 10`) is its own member block,
+  never a pending annotation, so a public rename on that line flips the
+  digest even when a private member follows on the next line; an explicitly
+  exported property stays in the surface even under a private `_`-prefixed
+  name (the
   Inspector shows it), and the surface adapter decodes piped stdin as
   UTF-8 explicitly, so a non-UTF-8 Windows console encoding cannot
   mojibake Unicode class names into shared owners. Bracket counting ignores

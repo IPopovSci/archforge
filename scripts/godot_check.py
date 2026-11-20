@@ -157,6 +157,49 @@ def _bracket_depth(text):
     return depth
 
 
+def _annotation_only(stripped):
+    """True when a line carries only annotations — tokens with
+    optional balanced single-line arguments — and no declaration.
+    An inline-decorated member (`@onready var health := 1`) is its
+    own declaration block, never a pending annotation: consuming
+    the member that follows would let a private name discard a
+    public declaration and hide its rename from review."""
+    pos = 0
+    while pos < len(stripped):
+        head = GD_ANNOTATION_START.match(stripped, pos)
+        if head is None:
+            return False
+        pos = head.end()
+        if pos < len(stripped) and stripped[pos] == "(":
+            quote = escaped = None
+            depth = 0
+            while pos < len(stripped):
+                ch = stripped[pos]
+                if quote:
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif ch == quote:
+                        quote = None
+                elif ch in "\"'":
+                    quote = ch
+                elif ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth -= 1
+                pos += 1
+                if depth == 0:
+                    break
+            if depth:
+                # Arguments continue on later lines: the line is
+                # annotation-only and the pending buffer collects.
+                return True
+        while pos < len(stripped) and stripped[pos].isspace():
+            pos += 1
+    return True
+
+
 def _surface_blocks(source):
     """Complete class-scope declaration blocks — the file's top level and
     the members of inner classes — each qualified by its owning class
@@ -170,6 +213,9 @@ def _surface_blocks(source):
     that declaration's block when one follows in the same scope and
     becomes its own block otherwise, so moving an annotation between
     members changes the payload even though its text is identical.
+    An inline-decorated declaration — annotations and the member on
+    one line — is its own declaration block, never a pending
+    annotation.
     Whitespace and comments between an annotation and its member do not break
     the run — Godot binds the decorator across them — and a multiline
     annotation's arguments collect until its brackets close.
@@ -221,7 +267,8 @@ def _surface_blocks(source):
         owner = ".".join(name for _, _, name in scopes if name)
         if not scopes or scopes[-1][1] == "class":
             prefix = owner + "::" if owner else ""
-            if GD_ANNOTATION_START.match(stripped):
+            if (GD_ANNOTATION_START.match(stripped)
+                    and _annotation_only(stripped)):
                 # Any standalone annotation line — simple, parenthesized
                 # or spanning lines — decorates the next member of this
                 # class scope; it opens no block and pushes no scope.

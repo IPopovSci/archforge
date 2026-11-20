@@ -73,7 +73,23 @@
 > record carries the honest note: the blank-line binding correction
 > supersedes part of FIX-005's own annotation design — the landed "a blank
 > line breaks the decorator run" rule was itself a defect Godot does not
-> have. Remaining work: ORCH-1 and
+> have. The external round-7 review (against `6bcb758`, persisted verbatim
+> under `.harness/reviews/` as `6bcb758-round7.md`) reported four findings;
+> its three code findings are repaired through FIX-LANGUAGE-ADAPTER-008 —
+> the inline-decorated declaration consumed as a pending annotation, the
+> escaped-dot spelling skipping the dependency check, and the six-digit
+> capital-U escape and UTF-16 surrogate pair rejecting an existing
+> astral-named script — and the fourth finding (the UTF-16
+> closure-evidence copy) was closed at the design layer by the byte-level
+> capture-wrapper requirement now carried in `tickets/ORCH-1.json`. Finding
+> 1 was a REGRESSION introduced by FIX-007's disclosed-and-accepted
+> merged-inline exception — the engineer identified the merged inline
+> declaration and accepted it because no landed fixture exercised the
+> adjacency, and the reviewer demonstrated the defect with a three-line
+> script — so the acceptance-adjacency rule is now standing process: when
+> an engineer identifies a supported input that existing fixtures omit,
+> run that input before accepting the exception. Remaining work: ORCH-1
+> and
 > one
 > nonblocking maintenance risk from the final review: the
 > fixture's source check (`_expected_outcome` in `scripts/live_fixture.py`)

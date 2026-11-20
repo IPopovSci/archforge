@@ -41,9 +41,13 @@ IDENTIFIER = re.compile(r"[^\W\d]\w*")
 # paths resolve by operation: load() resolves against the project root
 # (an implicit res://) while preload() and extends resolve against the
 # importing script's directory, exactly like Godot's runtime loader and
-# preload. `.gd` stays case-sensitive (Godot style is lowercase).
+# preload. The operand is classified AFTER decoding: Godot accepts
+# escaped spellings of every character, including the dot, so the
+# literal `.gd` suffix cannot appear in the pattern and the `.gd`
+# suffix is checked case-sensitively on the decoded path (Godot style
+# is lowercase).
 SCRIPT_URL = re.compile(
-    r"""(?:(?P<verb>preload|load)\s*\(\s*(?P<url>"(?:[^"\\]|\\.)+\.gd"|'(?:[^'\\]|\\.)+\.gd'))|(?P<extends_line>^\s*extends\s+(?P<epath>"(?:[^"\\]|\\.)+\.gd"|'(?:[^'\\]|\\.)+\.gd'))""",
+    r"""(?:(?P<verb>preload|load)\s*\(\s*(?P<url>"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+'))|(?P<extends_line>^\s*extends\s+(?P<epath>"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+'))""",
     re.MULTILINE)
 COMMENT_LINE = re.compile(r"^\s*#", re.MULTILINE)
 AUTOLOAD_SECTION = re.compile(r"^\[autoload\]\s*$([\s\S]*?)(?=^\[|\Z)", re.MULTILINE)
@@ -54,14 +58,19 @@ ABSOLUTE_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"']*)["']""")
 
 def _unescape_path(text):
     """Resolve the escapes a quoted GDScript path can carry — quote
-    and backslash escapes plus \\uXXXX/\\UXXXXXXXX Unicode escapes —
-    so the decoded string names the file Godot actually loads; every
-    other escape stays literal, and none of those can form a script
-    path."""
+    and backslash escapes, \\uXXXX, Godot's six-digit or eight-digit
+    capital-U escape, and UTF-16 surrogate pairs, which Godot
+    accepts for astral characters — so the decoded string names the
+    file Godot actually loads; every other escape stays literal, and
+    none of those can form a script path."""
     text = re.sub(r"\\u([0-9a-fA-F]{4})",
                   lambda m: chr(int(m.group(1), 16)), text)
-    text = re.sub(r"\\U([0-9a-fA-F]{8})",
+    text = re.sub(r"\\U([0-9a-fA-F]{6,8})",
                   lambda m: chr(int(m.group(1), 16)), text)
+    text = re.sub(
+        "[\ud800-\udbff][\udc00-\udfff]",
+        lambda m: m.group(0).encode("utf-16", "surrogatepass").decode("utf-16"),
+        text)
     return re.sub(r"\\(['\"\\])", r"\1", text)
 
 
@@ -104,6 +113,12 @@ def scan(root):
         for match in SCRIPT_URL.finditer(_strip_comments(source)):
             verb = match.group("verb") or "preload"  # extends resolves like preload
             url = _unescape_path((match.group("url") or match.group("epath"))[1:-1])
+            if not url.endswith(".gd"):
+                # preload() and load() also accept scenes and resources;
+                # only a decoded script path is boundary evidence. The
+                # suffix is classified AFTER decoding: Godot accepts
+                # escaped spellings of every character, including the dot.
+                continue
             if url.startswith("res://"):
                 imports.append(url.removeprefix("res://"))
             elif posixpath.isabs(url) or re.match(r"[A-Za-z]:", url):
