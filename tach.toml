@@ -84,3 +84,6 @@ depends_on = []
 [[modules]]
 path = "experiments.evidence_triage"
 depends_on = []
+[[modules]]
+path = "orchestrator"
+depends_on = ["harness"]

@@ -3,7 +3,7 @@
 # missing file is a hard verification failure, never a silent default pass.
 # `include` is the allowlist: only what Tach policy owns plus tests lint.
 line-length = 100
-include = ["harness.py", "server.py", "scripts/*.py", "fixture/*.py", "tests/*.py"]
+include = ["harness.py", "orchestrator.py", "server.py", "scripts/*.py", "fixture/*.py", "tests/*.py"]
 
 [lint]
 select = ["E", "F", "W", "I", "B", "C4", "SIM", "UP", "RUF"]
