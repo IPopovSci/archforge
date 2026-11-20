@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-007",
+  "intent": "Repair the seven findings of the external round-6 review of a37a5e4: standalone annotations unbind across comments, blank lines, multiline or parenthesized arguments; the piped surface adapter decodes stdin with the host's console encoding so Unicode class ownership collapses; load() and preload() both resolve relative paths from the importing script's directory though Godot's load() resolves from the project root; an explicitly declared pytest row rides the empty-suite exemption; the explicit-check marker leaks in from the calling environment; comment text survives the marker-only stripper as class references and backslash-Unicode escapes stay literal in quoted paths; and a type-malformed component value lets routing bless a policy the catalog refuses.",
+  "components": [
+    "harness",
+    "scripts.godot_check",
+    "scripts.godot_boundaries"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR7-ANNOTATE": "A standalone annotation binds to the member it decorates across every Godot-valid form: comments, blank lines, multiline and parenthesized arguments do not break the run, an explicitly exported private-named property stays in the public surface, and moving or deleting any of these flips the digest while every landed FIX-005 annotation behavior keeps its current outcome.",
+    "REQ-REPAIR7-UTF8": "The piped surface adapter decodes its stdin as UTF-8 explicitly: two sources differing only in the placement of a member between Unicode-named inner classes produce different digests through the public api-digest CLI even under a non-UTF-8 host console encoding, and the file-based path is unchanged.",
+    "REQ-REPAIR7-LOADROOT": "Relative path resolution follows the operation: load() resolves against the project root exactly like an implicit res:// while preload() and extends resolve against the importing script's directory, so an undeclared dependency on the root file fails for load and a sibling stays clean for preload, and every res://, escape and comment behavior landed in FIX-006 keeps its outcome.",
+    "REQ-REPAIR7-EXPLICITPYTEST": "A ticket-declared pytest row runs tests: verification fails when the suite collects nothing for a contract that explicitly requires pytest, while the default row keeps the empty-suite exemption and a declared row with collected, passing tests still verifies.",
+    "REQ-REPAIR7-MARKER": "The explicit-check marker is set per row from the current contract alone: an ARCHFORGE_EXPLICIT_CHECK value inherited from the calling environment cannot change any unmarked row's verdict, while a ticket-declared row still fails closed without its runner.",
+    "REQ-REPAIR7-COMMENTS": "A class mentioned only in a comment — whole-line or trailing — is never a reference, and backslash-Unicode escapes in quoted paths decode to the file Godot loads, while genuine code references and genuinely missing scripts keep failing.",
+    "REQ-REPAIR7-COMPONENTS": "Routing and the catalog agree on type-malformed [components] rows: a non-string component value unowns the whole convention exactly as a malformed module row does, so every component routes FULL while the catalog refuses the policy, and valid policies keep routing STANDARD."
+  },
+  "unknowns": []
+}
