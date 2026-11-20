@@ -153,9 +153,10 @@ def _owned_source_files(cwd=None):
     """Files owned by root policies: Tach module files plus convention
     [components] rows validated exactly as the catalog validates them —
     an existing file inside a declared module path — so routing and the
-    catalog agree on ownership. A malformed or rejected row is simply
-    unowned here: compilation is the gate that refuses it, and routing
-    never crashes on a policy it cannot read."""
+    catalog agree on ownership. A type-malformed convention policy is
+    refused whole: routing contributes nothing from it, exactly as the
+    catalog refuses it, and its components route FULL — compilation is
+    the gate, and routing never crashes on a policy it cannot read."""
     def path_of(name):
         return Path(cwd) / name if cwd else Path(name)
 
@@ -172,7 +173,14 @@ def _owned_source_files(cwd=None):
             if not path_of(name).is_file():
                 continue
             policy = tomllib.loads(path_of(name).read_text(encoding="utf-8"))
-            bases = [str(row["path"]).rstrip("/") for row in policy.get("modules", [])]
+            rows = policy.get("modules", [])
+            if any(not isinstance(row, dict) or not isinstance(row.get("path"), str)
+                   for row in rows):
+                # The catalog refuses this policy outright; routing must
+                # not bless a subset of its rows — the whole convention
+                # contributes nothing and its components route FULL.
+                continue
+            bases = [row["path"].rstrip("/") for row in rows]
             for source in policy.get("components", {}).values():
                 if (isinstance(source, str) and path_of(source).is_file()
                         and any(source == base or source.startswith(base + "/")

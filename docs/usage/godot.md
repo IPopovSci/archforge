@@ -70,7 +70,12 @@ tach-shaped policy file (`godot.toml`, `[[modules]]` with `path` and
 the longest matching prefix and a file matching nothing is unmanaged. Files
 under `tests/` are exempt from the boundary rows: the harness itself derives
 acceptance case files there, so they are evidence rather than project source —
-matching the hygiene rows, which already skip the directory.
+matching the hygiene rows, which already skip the directory. Exempt from
+ownership is not exemption from being a resolvable target: a production
+reference to a class a test declares is a real coupling and fails exactly
+like the `res://` preload form of the same class, and the duplicate
+`class_name` check is project-wide over every scanned file, as Godot itself
+rejects duplicates project-wide.
 
 Cross-file coupling in GDScript happens through global `class_name`
 references (the one-shot code contains no `preload` at all), plus
@@ -79,7 +84,9 @@ both single- and double-quoted forms (GDScript allows either); identifier
 references over-approximate by design — any mention of another
 module's `class_name` outside comments counts as a dependency, so the gate
 cannot miss a real reference at the cost of occasional false edges from string
-literals.
+literals. Unicode identifiers are first-class in the boundary lookup too:
+`class_name` matching and reference extraction accept any Godot-legal
+identifier.
 
 ```powershell
 .\.venv\Scripts\python scripts\godot_boundaries.py <project-root> --policy godot.toml
@@ -169,9 +176,10 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   profile rules, a component mapped outside a declared module path is
   unowned and routes FULL, a policy the router cannot read contributes no
   rows (a malformed policy routes FULL rather than crashing — compilation is
-  the gate that refuses it, and type-malformed rows such as a components
-  table that is not a table or a numeric module path simply leave their
-  sources unowned), and shared test configuration under `tests/`
+  the gate that refuses it; a type-malformed convention policy is refused
+  whole exactly as the catalog refuses it, so a module row whose path is not
+  a string contributes nothing and every component of that policy routes
+  FULL), and shared test configuration under `tests/`
   routes FULL while test source files of every managed language stay on the
   routine path. A ticket whose components all resolve to one native
   extension gets a native acceptance case file (`test_<id>.gd`) instead of
@@ -184,7 +192,10 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   `harness.py`), not from the candidate: `doc_gates` runs the installed
   `scripts/doc_catalog.py`, and `godot_boundaries`, `gdlint` and
   `godot_cases` run the installed `scripts/godot_check.py`. A verified
-  attempt is never required to vendor adapter scripts.
+  attempt is never required to vendor adapter scripts, and a copy of
+  `scripts/doc_catalog.py` that is vendored anyway — into a dependency-free
+  project — degrades through its fallback and still starts and renders,
+  exactly as before the language-adapter rounds.
 - **Public surface.** `python harness.py api-digest <file>` dispatches by
   extension: Python through the AST digest, `.gd` through
   `scripts/godot_check.py surface` — a fingerprint over complete class-scope
@@ -194,6 +205,13 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   `class`, `func`, `signal` and public `var`/`const` lines, with comments
   stripped only outside string literals, member bodies and `_`-prefixed
   members ignored and the same bias toward review on unusual text.
+  A standalone annotation line binds to the member it decorates — moving an
+  `@export` between properties flips the digest, while an annotation moving
+  together with its member behaves as before — and bracket counting ignores
+  brackets inside string literals, so a parameter's string default containing
+  `")"` no longer ends a multiline signature early. Unicode identifiers are
+  first-class in the fingerprint: class-name matching accepts any
+  Godot-legal identifier.
   Verification reports an unapproved native surface change with the same
   problem a Python one gets, and a reviewed delta approves it with the
   adapter's digest.

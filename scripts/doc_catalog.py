@@ -18,10 +18,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
+    from pydantic import ValidationError  # noqa: I001  (section split differs once vendored)
     import harness as h
 except ImportError:  # a copy vendored into a project without the compiler
     h = None
-from pydantic import ValidationError
+    ValidationError = None
 
 STAMP = re.compile(r"^<!-- rendered from revision ([0-9a-f]{40}) -->$", re.MULTILINE)
 PATH_TOKEN = re.compile(r"`([\w./-]+\.(?:py|gd|md|toml|json|scm|mjs))`")

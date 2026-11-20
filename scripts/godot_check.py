@@ -57,9 +57,10 @@ GD_DECLARATION = re.compile(r"(?:class_name|extends|class|(?:static\s+)?(?:func|
                             r"|enum|signal|@[A-Za-z_]\w*|const)\b")
 GD_BRACKET = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 GD_CLASS = re.compile(r"\bclass\b")
-GD_CLASS_NAME = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
+GD_CLASS_NAME = re.compile(r"\bclass\s+([^\W\d]\w*)")
 GD_FUNC = re.compile(r"\b(?:static\s+)?func\b")
 GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal|enum)\s+_")
+GD_ANNOTATION = re.compile(r"^@[A-Za-z_]\w*(?:\([^()]*\))?\s*$")
 
 
 def _strip_comment(line):
@@ -133,10 +134,26 @@ def lint(project, policy="godot.toml"):
 
 
 def _bracket_depth(text):
-    """Net open brackets of a declaration fragment. A bracket inside a
-    string keeps the block open, which over-approximates toward review
-    rather than missing a declaration."""
-    return sum(GD_BRACKET.get(ch, 0) for ch in text)
+    """Net open brackets of a declaration fragment, ignoring brackets
+    inside string literals: a quoted ')' is data, not structure, so
+    a multiline signature cannot end inside a parameter's string
+    default."""
+    quote = None
+    escaped = False
+    depth = 0
+    for ch in text:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        else:
+            depth += GD_BRACKET.get(ch, 0)
+    return depth
 
 
 def _surface_blocks(source):
@@ -147,12 +164,17 @@ def _surface_blocks(source):
     a later line at or below its indentation closes it. Declarations
     inside a class scope are members (surface); lines inside a func
     scope are its body (never surface, so a function-local variable is
-    invisible to review). Skipping a member an inner class declared
-    would let a public change pass unreviewed; capturing one no class
-    ever declared merely asks for review, which is the deliberate
-    bias."""
+    invisible to review). A standalone annotation line binds to the next
+    declaration it decorates: stashed with its owner prefix, it joins
+    that declaration's block when one follows in the same scope and
+    becomes its own block otherwise, so moving an annotation between
+    members changes the payload even though its text is identical.
+    Skipping a member an inner class declared would let a public change
+    pass unreviewed; capturing one no class ever declared merely asks
+    for review, which is the deliberate bias."""
     blocks, block, depth = [], [], 0
     scopes = []  # (indent, kind, class name); name only for class scopes
+    pending = []  # standalone annotations waiting for the member they decorate
     for raw in source.splitlines():
         line = _strip_comment(raw)
         if depth > 0:
@@ -163,18 +185,37 @@ def _surface_blocks(source):
                 block = []
             continue
         if not line.strip():
+            # A blank line breaks the decorator run: each stashed
+            # annotation becomes its own block instead of binding to a
+            # member it cannot decorate.
+            blocks.extend(pending)
+            pending = []
             continue
         expanded = raw.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip(" "))
+        if scopes and indent <= scopes[-1][0]:
+            # Leaving the scope the annotations were stashed in breaks
+            # the run exactly like a blank line.
+            blocks.extend(pending)
+            pending = []
         while scopes and indent <= scopes[-1][0]:
             scopes.pop()
         stripped = line.strip()
         if not GD_DECLARATION.match(stripped):
+            blocks.extend(pending)
+            pending = []
             continue
         owner = ".".join(name for _, _, name in scopes if name)
         if not scopes or scopes[-1][1] == "class":
             prefix = owner + "::" if owner else ""
-            block = [prefix + stripped]
+            if GD_ANNOTATION.match(stripped):
+                # An annotation-only line decorates the next member of
+                # this class scope; it opens no block and pushes no
+                # scope of its own.
+                pending.append(prefix + stripped)
+                continue
+            block = [" ".join([*pending, prefix + stripped])]
+            pending = []
             depth = _bracket_depth(line)
             if depth == 0:
                 blocks.append(" ".join(block))
@@ -193,6 +234,9 @@ def _surface_blocks(source):
             scopes.append((indent, kind, None))
     if block:
         blocks.append(" ".join(block))
+    # Source end flushes any unterminated decorator run, one block per
+    # annotation, biased toward review.
+    blocks.extend(pending)
     return blocks
 
 

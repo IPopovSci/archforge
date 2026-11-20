@@ -37,7 +37,24 @@
 > through FIX-LANGUAGE-ADAPTER-003 as a fresh contract, the prior contract
 > having exhausted its two permitted repair attempts. Receipts and verify
 > evidence are retained under `.harness/closures/`, and the demo replays its
-> full course green. Remaining work: ORCH-1, and one
+> full course green. The fourth audit pass was internal, without a new
+> external report, and repaired through FIX-LANGUAGE-ADAPTER-004. The
+> external round-4 review (against `9a909f9`) never entered the pipeline:
+> the user received it, it was lost to conversation compaction, and it was
+> recovered on 2026-11-19 and persisted verbatim under `.harness/reviews/`
+> (`9a909f9-round4.md`). Its six findings were re-confirmed still open by
+> the round-5 review (against `c7f9a0c`, persisted as
+> `c7f9a0c-round5.md`) and repaired through FIX-LANGUAGE-ADAPTER-005 — the
+> five-round language-adapter story now reads: rounds 1–3 repaired through
+> FIX-001/002/003, the internal fourth audit pass repaired through FIX-004,
+> and the recovered external round-4 findings plus their round-5
+> re-confirmation repaired through FIX-005. The round-5 report's three
+> findings in FIX-004's own new changes — a Python-only bounded edit
+> passing with pytest exit 5, an explicitly requested `godot_cases` check
+> passing without a runner, and single-quoted import extraction still
+> producing incorrect boundary verdicts — remain open for FIX-004's own
+> repair round; they are not fixed here. Remaining work: ORCH-1, that
+> FIX-004 repair round, and one
 > nonblocking maintenance risk from the final review: the
 > fixture's source check (`_expected_outcome` in `scripts/live_fixture.py`)
 > matches the stored expected sequence as text within the case body, so a

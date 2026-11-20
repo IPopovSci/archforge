@@ -10,7 +10,9 @@ Module paths are files or directory prefixes relative to the project root; a
 file belongs to the module with the longest matching prefix, and a file
 matching no module is unmanaged. Files under ``tests/`` are exempt from the
 boundary rows: the harness itself derives acceptance case files there, so
-they are evidence rather than project source. Identifier references
+they are evidence rather than project source — yet they stay resolvable
+targets, so a production reference to a class a test declares still fails.
+Identifier references
 over-approximate on purpose: any mention of another module's ``class_name``
 outside comments is treated as a dependency, so the gate can never miss a
 real reference at the cost of occasional false edges from string literals.
@@ -21,8 +23,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-CLASS_NAME = re.compile(r"^\s*class_name\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+CLASS_NAME = re.compile(r"^\s*class_name\s+([^\W\d]\w*)", re.MULTILINE)
+IDENTIFIER = re.compile(r"[^\W\d]\w*")
 # Both quote styles are extracted for preload/load and extends: GDScript
 # allows single-quoted strings, so an undeclared cross-module dependency
 # must not hide behind them. `.gd` stays case-sensitive (Godot style is
@@ -100,15 +102,19 @@ def check(root, policy):
         return ["Duplicate module declaration in policy"]
     files = scan(root)
     # Acceptance case files live under tests/ by the harness's own
-    # derivation; they are evidence, not project source. The hygiene rows
-    # already exempt tests/, and the boundary rows must too — otherwise a
-    # project's first verified ticket makes every later routine edit fail
-    # its own boundary check.
+    # derivation; they are evidence, not project source. The boundary
+    # rows exempt tests/, so a project's first verified ticket does not
+    # make every later routine edit fail its own boundary check — but
+    # evidence files are still resolvable targets: a production
+    # reference to a class a test declares is a real coupling and must
+    # fail exactly like loading the same class by its res://tests/ path.
+    # Godot rejects duplicate class_name declarations project-wide, so
+    # the duplicate check also stays global over every scanned file.
     sources = {rel: info for rel, info in files.items()
                if not rel.startswith("tests/")}
     class_map = {}
     problems = []
-    for rel, info in sources.items():
+    for rel, info in files.items():
         for cls in info["classes"]:
             if cls in class_map:
                 problems.append(f"{rel}: class_name {cls} is already declared in {class_map[cls]}")
