@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "FEAT-REVIEW-AUTOMATION-001",
+  "intent": "Make the external review round a first-class, automated part of the pipeline instead of a manually relayed chat message. Today the review agent's report arrives wherever the reviewer dumps it, in whatever shape, and a finding exists only where the user's paste reaches — round 4 was never pasted and the pipeline ran blind to its six findings. The harness gains a compiled review-report artifact with a schema, a sanctioned invocation that summons the review agent (the existing reviewer role pin: Codex, Astra) against a named revision and scope, and identical intake for summoned and pasted reports, so the manual relay stays possible but stops being the only path.",
+  "components": [
+    "harness",
+    "scripts.codex_role",
+    "scripts.codex_project"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "REQ-REVIEW-ARTIFACT": "An external review is a compiled artifact with a schema — revision, per-finding priority, file:line, reproduction and verification summary — filed under a fixed convention the moment it exists, citable by repair tickets as motivating evidence the way closure records are.",
+    "REQ-REVIEW-SUMMON": "A harness-side command invokes the review agent against a named revision and scope file set through the existing role machinery, with the reviewer model taken from the existing pin, so a landed revision can be reviewed on demand without any manual relay.",
+    "REQ-REVIEW-INTAKE": "A pasted report and a summoned report are ingested identically: validated against the schema, filed under the same convention, and surfaced to the workflow — the manual path stays supported as the fallback, never the requirement.",
+    "REQ-REVIEW-AUDIT": "A summoned review is recorded like every other role run — thread, model, usage, outcome under the roles receipts — so the review round is attributable and the reviewer's verdict replayable."
+  },
+  "unknowns": [
+    "The review agent's exact invocation surface for a review-only session against a repository revision: the existing reviewer role runs read-only, but the reviewer's method includes reproductions that may need command execution — whether the review session needs execute rights, and how the sandbox expresses that.",
+    "Whether summoned reviews run against landed revisions only (as today's external rounds do) or also against attempt worktrees before landing; the ordering decides whether a repair round can close before the next finding exists.",
+    "The report schema's minimum viable fields: what a finding must carry so a repair ticket can cite it without the receiving session re-deriving the reproduction."
+  ],
+  "checks": []
+}
