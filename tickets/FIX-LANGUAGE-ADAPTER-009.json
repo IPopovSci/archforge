@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-009",
+  "intent": "Repair the four P1 findings of the external round-8 review of 7a22c41, two of them regressions of FIX-008's own disclosed judgments: stacked annotation sequences and space-separated annotation arguments become standalone blocks whose position sorting loses, so moving them between members verifies without approval; a member written on the closing line of a multiline annotation merges into the private member that follows and both are dropped; the capital-U escape consumes six to eight hex digits greedily, authorizing the wrong file (\\U000041b resolves to U+041B, not A plus literal b) and crashing chr() on out-of-range values; and raw or triple-quoted preload/load/extends operands are never extracted, skipping the dependency check.",
+  "components": [
+    "scripts.godot_check",
+    "scripts.godot_boundaries"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR9-STACKED": "An annotation-only line binds to the member it decorates in every Godot form: stacked sequences (@export @warning_ignore(\"unused_private_class_variable\")) and space-separated arguments (@export_range (0, 10)) stay pending, so moving the line between members flips the digest and a stacked @export keeps a following private member visible; an inline stacked sequence (@export @onready var x := 1) remains one declaration block; and every separate-line, inline, comment-separated, blank-line, multiline, parenthesized and inner-class binding landed in FIX-007 and FIX-008 keeps its outcome.",
+    "REQ-REPAIR9-CLOSING": "A member written after the closing bracket of a multiline annotation is its own declaration carrying the completed annotation: the public rename flips the digest with and without a private member on the next line, the merged block is gone, the private member keeps its own dropped block, and a closing bracket alone on its line keeps binding the annotation to the next member exactly as landed.",
+    "REQ-REPAIR9-SIX": "Godot's capital-U escape consumes exactly six hex digits and the rest stays literal: \\U000041b.gd resolves to Ab.gd and carries the plain spelling's verdict, \\U01F680a.gd resolves to the rocket plus a literal a with no crash, a six-digit value beyond the Unicode range stays literal and fail-visible instead of raising, the landed six-digit, surrogate-pair, missing-target and BMP outcomes keep holding, and the docs state the exactly-six rule.",
+    "REQ-REPAIR9-LITERAL": "Every GDScript literal form extracts its preload/load/extends operand: ordinary, raw and triple-quoted spellings all carry the plain spelling's verdict — failing undeclared and passing declared together — a raw literal keeps every backslash literal, and every landed res://, same-directory, load()-root, escaped-dot and non-script resolution behavior is unchanged."
+  },
+  "unknowns": []
+}
