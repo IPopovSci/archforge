@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "id": "ORCH-2",
+  "intent": "Run one approved ticket as a durable orchestration scope: an operator grant, a serial dispatcher over a small transactional local store, a deterministic fake worker adapter with idempotent dispatch identity, bounded budget reservation and restart recovery with operator abandonment. Initial single-ticket slice of the ORCH-1 design; native adapter conformance and multi-ticket scheduling are later reviewed contracts.",
+  "components": [
+    "orchestrator"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "ORCH-SLICE-GRANT": "A scope starts only from an operator grant naming repository, target ref, the selected approved ticket by id and digest, worker adapter, permitted actions and spend cap, recorded verbatim and re-checked at every effect. A changed term needs a new grant. A paused scope refuses dispatch and a closed or cancelled scope admits no new launches.",
+    "ORCH-SLICE-STORE": "All entry points share one transactional store under the repository: a scope row, assignment rows carrying ticket digest, base revision, generation, dispatch identity, packet digest, reservation, charge and evidence, a transition journal with artifact references, and reservations of overlapping paths and budget committed atomically across scopes.",
+    "ORCH-SLICE-DISPATCH": "A ready assignment is dispatched by first committing a unique dispatch intent with its path and budget reservation, then assembling a revision-bound packet that carries the mandatory facts inline, records its sizes and omissions, and re-validates ticket and baseline digests; missing mandatory evidence or an exhausted cap blocks before the adapter is invoked, and scheduling spends no model calls.",
+    "ORCH-SLICE-RECOVERY": "The dispatch identity is persisted before any external effect. Resuming an uncertain assignment claims recovery once per lease and never launches again while the outcome is unknown: an idempotent adapter lookup by the recorded dispatch key adopts the recorded job with a single reservation, at most one bounded retry replaying the original packet is allowed, and an unresolvable launch blocks automatic redispatch until the operator abandons it, fencing the generation, settling the reserved spend once, quarantining the attempt and rejecting late answers for the abandoned generation.",
+    "ORCH-SLICE-BUDGET": "Each dispatch reserves packet input plus allowed output plus bounded follow-up against the scope cap before the adapter is invoked. Actual usage charges the assignment once per real launch, unknown usage stays charged at the conservative reservation, and status shows reserved, charged, unknown and cap totals.",
+    "ORCH-SLICE-CLOSURE": "A successful worker answer alone leaves the assignment incomplete: closure re-checks the lease and the ticket and baseline digests, runs the packet's applicable checks against the exact recorded answer, and only then records acceptance evidence in the journal. A failed check returns a bounded repair diagnostic and at most two repairs per scope before a new grant is required. Cancelling a scope fences pending and late results while preserving artifacts and spend accounting."
+  },
+  "unknowns": [],
+  "checks": []
+}
