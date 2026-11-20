@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-004",
+  "intent": "Repair three defects in the language-adapter boundary that a fourth adversarial audit pass found after the three external review rounds closed: the GDScript boundary extractor reads preload, load and extends of res:// scripts in double quotes only, so a single-quoted dependency — legal GDScript — hides an undeclared cross-module coupling from the gate; convention-composed rows fail on empty evidence states instead of violations, so a mixed project with no Python tests can neither verify a native ticket nor approve a native edit (pytest exit 5), and a godot.toml without a [cases] runner fails every contract including Python-only tickets; and a nameless class header crashes the surface fingerprint with an AttributeError instead of refusing cleanly.",
+  "components": [
+    "harness",
+    "scripts.codex_role",
+    "scripts.godot_boundaries",
+    "scripts.godot_check"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR4-IMPORTS": "The GDScript boundary check extracts preload, load and extends of res:// scripts in either quote style: an undeclared cross-module dependency written with a single-quoted preload, load or extends fails the check exactly like the double-quoted form, a declared dependency in either quote style passes exactly as before, and the class_name over-approximation keeps its existing results.",
+    "REQ-REPAIR4-EMPTY": "Convention-composed rows fail on violations, not on empty evidence states: a mixed project with no Python tests verifies a native-only ticket and approves a native bounded edit while the pytest row records exit 5 without failing the contract or the edit, and a godot.toml whose [cases] table is absent records no declared runner without failing every contract. The safety guards stay exactly: requirement links keep demanding the acceptance file's own producer — a Python acceptance file that collects no test still fails through its links, and a native ticket without a runner still fails through its links — while a [cases] table that is present but malformed, a failed case, and a malformed report keep failing closed as before.",
+    "REQ-REPAIR4-CLASS": "The surface fingerprint refuses a class header without a name with a clean ValueError naming the offending line instead of an AttributeError traceback, and named classes, inner-class members, enums, static members and multiline signatures keep their existing digest behavior exactly."
+  },
+  "unknowns": []
+}
