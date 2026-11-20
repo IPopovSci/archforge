@@ -35,7 +35,10 @@ CLASS_NAME = re.compile(r"^\s*class_name\s+([^\W\d]\w*)", re.MULTILINE)
 IDENTIFIER = re.compile(r"[^\W\d]\w*")
 # Every quoted form is extracted for preload/load and extends —
 # ordinary, raw-prefixed and triple-quoted, in both quote styles —
-# with backslash escapes allowed inside non-raw operands, so a
+# and the inheritance clause matches wherever Godot permits it: on
+# its own line, or same-line after a named or inner class head,
+# never only at a physical line start. Backslash escapes are
+# allowed inside non-raw operands, so a
 # GDScript string like 'captain\'s_log.gd' names a real file — and
 # extraction runs on
 # comment-free source, so a preload mentioned only in a comment is
@@ -57,7 +60,7 @@ _QUOTED = ("r?(?:"
            + r"|'(?:[^'\\]|\\.)+')")
 SCRIPT_URL = re.compile(
     r'(?:(?P<verb>preload|load)\s*\(\s*(?P<url>' + _QUOTED + r'))'
-    r'|(?P<extends_line>^\s*extends\s+(?P<epath>' + _QUOTED + r'))',
+    r'|(?P<extends_line>\bextends\s+(?P<epath>' + _QUOTED + r'))',
     re.MULTILINE)
 COMMENT_LINE = re.compile(r"^\s*#", re.MULTILINE)
 AUTOLOAD_SECTION = re.compile(r"^\[autoload\]\s*$([\s\S]*?)(?=^\[|\Z)", re.MULTILINE)
@@ -67,52 +70,114 @@ ABSOLUTE_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"']*)["']""")
 
 
 def _unescape_path(text):
-    """Resolve the escapes a quoted GDScript path can carry — quote
-    and backslash escapes, \\uXXXX, Godot's six-digit capital-U escape
+    """Resolve the escapes a quoted GDScript path can carry — quote and
+    backslash escapes, \\uXXXX, Godot's six-digit capital-U escape
     (exactly six digits: the character after six hex digits is literal
     text, so \\U000041b.gd names Ab.gd, and a six-digit value beyond
     the Unicode range stays literal because no real file can carry
-    it), and UTF-16 surrogate pairs, which Godot accepts for astral
-    characters — so the decoded string names the
-    file Godot actually loads; every other escape stays literal, and
-    none of those can form a script path."""
-    text = re.sub(r"\\u([0-9a-fA-F]{4})",
-                  lambda m: chr(int(m.group(1), 16)), text)
-    text = re.sub(r"\\U([0-9a-fA-F]{6})",
-                  lambda m: chr(int(m.group(1), 16))
-                  if int(m.group(1), 16) <= 0x10FFFF else m.group(0),
-                  text)
-    text = re.sub(
-        "[\ud800-\udbff][\udc00-\udfff]",
-        lambda m: m.group(0).encode("utf-16", "surrogatepass").decode("utf-16"),
-        text)
-    return re.sub(r"\\(['\"\\])", r"\1", text)
+    it), and UTF-16 surrogate pairs — so the decoded string names the
+    file Godot actually loads. Decoding is a single left-to-right pass
+    over the source escapes: an escape produces a literal character —
+    a decoded backslash is path text, never a new escape — so a
+    spelling like \\u005cU000041.gd names U000041.gd, not A.gd. Every
+    other escape stays literal, and none of those can form a script
+    path."""
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        rest = text[i + 1:]
+        m = re.match(r"u([0-9a-fA-F]{4})", rest)
+        if m:
+            out.append(chr(int(m.group(1), 16)))
+            i += 6
+            continue
+        m = re.match(r"U([0-9a-fA-F]{6})", rest)
+        if m:
+            value = int(m.group(1), 16)
+            if value <= 0x10FFFF:
+                out.append(chr(value))
+                i += 8
+                continue
+            # Beyond the Unicode range: no real file can carry it; the
+            # escape stays literal so the miss stays visible.
+            out.append(ch)
+            i += 1
+            continue
+        m = re.match(r"['\"\\]", rest)
+        if m:
+            out.append(m.group(0))
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    # Surrogate pairs: two separately decoded UTF-16 units combine
+    # into one astral character, exactly as Godot's loader does.
+    return re.sub("[\ud800-\udbff][\udc00-\udfff]",
+                  lambda m: m.group(0).encode("utf-16", "surrogatepass")
+                  .decode("utf-16"), "".join(out))
 
 
 def _strip_comments(source):
     """Source with every comment removed: a '#' outside a string
     literal starts a comment, so a preload mentioned only in a
     comment is speech about a dependency, never the dependency
-    itself."""
+    itself. The string state carries across physical lines, so a
+    multiline string's continuation lines are string content: a '#'
+    inside them never truncates the line — a real preload after the
+    closer survives — and text inside them is never re-cut as a
+    comment. Comment-free source still carries string contents
+    verbatim: extraction over-approximates on purpose, so a preload
+    spelled inside a multiline string's content can surface as a
+    false edge — fail-visible, never a silent miss."""
     stripped = []
+    state = None
     for line in source.splitlines():
-        quote = None
-        escaped = False
-        for i, ch in enumerate(line):
-            if quote:
-                if escaped:
-                    escaped = False
-                elif ch == "\\":
-                    escaped = True
-                elif ch == quote:
-                    quote = None
-            elif ch in "\"'":
-                quote = ch
-            elif ch == "#":
-                stripped.append(line[:i])
+        out = []
+        pos = 0
+        n = len(line)
+        while pos < n:
+            if state:
+                found = line.find(state, pos)
+                if found < 0:
+                    out.append(line[pos:])
+                    break
+                out.append(line[pos:found + 3])
+                pos = found + 3
+                state = None
+                continue
+            ch = line[pos]
+            if ch == "#":
                 break
-        else:
-            stripped.append(line)
+            if ch in "\"'":
+                if line.startswith(ch * 3, pos):
+                    state = ch * 3
+                    out.append(ch * 3)
+                    pos += 3
+                    continue
+                quote = ch
+                escaped = False
+                out.append(ch)
+                pos += 1
+                while pos < n:
+                    c2 = line[pos]
+                    out.append(c2)
+                    pos += 1
+                    if escaped:
+                        escaped = False
+                    elif c2 == "\\":
+                        escaped = True
+                    elif c2 == quote:
+                        break
+                continue
+            out.append(ch)
+            pos += 1
+        stripped.append("".join(out))
     return "\n".join(stripped)
 
 
@@ -139,6 +204,19 @@ def scan(root):
             else:
                 inner = body[1:-1]
             url = inner if raw else _unescape_path(inner)
+            # Godot's resource paths are forward-slash paths on every
+            # platform: a raw or a decoded backslash is a separator,
+            # and redundant separators collapse — applied after the
+            # literal's own rules, so a backslash spelling names the
+            # same file as its forward-slash spelling and a declared
+            # dependency on it passes exactly like the control. An
+            # escape the decoder left literal (an out-of-range \U)
+            # never reaches Godot's loader, so its miss names the
+            # normalized text and stays fail-visible.
+            if url.startswith("res://"):
+                url = "res://" + re.sub(r"[/\\]+", "/", url[len("res://"):])
+            else:
+                url = re.sub(r"[/\\]+", "/", url)
             if not url.endswith(".gd"):
                 # preload() and load() also accept scenes and resources;
                 # only a decoded script path is boundary evidence. The
@@ -263,6 +341,13 @@ def main(argv=None):
     parser.add_argument("root", help="Godot project root to check")
     parser.add_argument("--policy", default="godot.toml", help="boundary policy file (TOML)")
     args = parser.parse_args(argv)
+    # The boundary report is evidence: a problem line naming a Unicode
+    # path must survive any console code page, so the CLI writes UTF-8
+    # with replacement — a legacy encoding can mojibake a diagnostic's
+    # display but can never crash the report mid-line and lose the
+    # offending dependency.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     policy_path = Path(args.policy)
     if not policy_path.is_absolute():
         policy_path = Path(args.root) / policy_path

@@ -225,7 +225,7 @@ def test_capital_u_escapes_consume_exactly_six_digits(tmp_path):
     problems = gb.check(out_of_range, project(out_of_range,
                                               'const s = preload('
                                               '"res://lib/\\UFFFFFF.gd")\n'))
-    assert problems == ["src/main.gd: imports missing script lib/\\UFFFFFF.gd"]
+    assert problems == ["src/main.gd: imports missing script lib/UFFFFFF.gd"]
     # Regression guards — the landed FIX-008 escape outcomes keep
     # holding: the six-digit and surrogate-pair spellings stay clean
     # against the real rocket file, the missing target still names the
@@ -321,7 +321,7 @@ def test_raw_and_triple_quoted_operands_carry_the_plain_verdict(tmp_path):
         'const s = preload(r"res://lib/\\u0041b.gd")\n', encoding="utf-8")
     problems = gb.check(raw_root, {"modules": [
         {"path": "src", "depends_on": []}, {"path": "lib", "depends_on": []}]})
-    assert problems == ["src/main.gd: imports missing script lib/\\u0041b.gd"]
+    assert problems == ["src/main.gd: imports missing script lib/u0041b.gd"]
     # Regression guards — the landed non-script control and the FIX-008
     # escaped-dot detection keep holding.
     icon_root = tmp_path / "icon"

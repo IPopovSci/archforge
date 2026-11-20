@@ -81,7 +81,10 @@ Cross-file coupling in GDScript happens through global `class_name`
 references (the one-shot code contains no `preload` at all), plus
 `preload`/`load`/`extends` of `res://` scripts. All three are extracted in
 every quoted form GDScript allows — ordinary, raw-prefixed and
-triple-quoted, in both quote styles — and the quoted paths survive
+triple-quoted, in both quote styles — and the inheritance clause is
+matched wherever Godot permits it: on its own line, or same-line after
+a named or inner class head, never only at a physical line start. The
+quoted paths survive
 backslash escapes (a raw literal keeps every backslash literal, so its
 escapes never decode): a GDScript
 string like `'captain\'s_log.gd'` names a real file, so the dependency
@@ -91,7 +94,15 @@ accepts Godot's capital-U escape, which consumes exactly six hex digits —
 the character after six hex digits is literal text, so `\U000041b.gd`
 names `Ab.gd`, and a six-digit value beyond the Unicode range stays
 literal because no real file can carry it — and UTF-16
-surrogate pairs, which Godot accepts for astral characters. Script-path
+surrogate pairs, which Godot accepts for astral characters. Decoding is
+a single left-to-right pass over the source escapes: an escape produces
+a literal character — a decoded backslash is path text, never a new
+escape — so a spelling like `\u005cU000041.gd` names `U000041.gd`, not
+`A.gd`. After the literal's own rules, Godot's resource paths are
+forward-slash paths on every platform: a raw or a decoded backslash is
+a separator and redundant separators collapse, so a backslash spelling
+names the same file as its forward-slash spelling and a declared
+dependency on it passes exactly like the control. Script-path
 operands are classified AFTER decoding — Godot accepts escaped spellings
 of every character, including the dot, so an escaped spelling carries
 exactly the plain spelling's boundary verdict — while a non-script
@@ -100,11 +111,20 @@ suffix is checked case-sensitively on the decoded path (Godot style is
 lowercase). Extraction runs on
 comment-free source: an import mentioned only in a comment is speech about
 a dependency rather than the dependency itself, and comment text never
-counts as a class reference either — whole-line or trailing. Relative
+counts as a class reference either — whole-line or trailing. The
+string state carries across physical lines, so a multiline string's
+continuation lines are string content: a `#` inside them never
+truncates a line — a real preload after the closer survives — while a
+preload spelled inside a multiline string's content can surface as a
+false edge, fail-visible, exactly like the identifier
+over-approximation below. Relative
 paths resolve by operation: `load()` resolves them from the project root
 (an implicit `res://`) exactly like Godot's runtime loader, while
 `preload()` and `extends` resolve them from the importing script's
-directory. Identifier
+directory. The CLI's report is evidence: it writes UTF-8 with
+replacement, so a legacy console encoding can mojibake a diagnostic's
+display but can never crash the report mid-line and lose an
+Unicode-named dependency. Identifier
 references over-approximate by design — any mention of another
 module's `class_name` outside comments counts as a dependency, so the gate
 cannot miss a real reference at the cost of occasional false edges from string
@@ -230,8 +250,11 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   between classes flips the digest — including the members of inner classes,
   enums, static members and multiline signatures: `class_name`, `extends`,
   `class`, `func`, `signal` and public `var`/`const` lines, with comments
-  stripped only outside string literals, member bodies and `_`-prefixed
-  members ignored and the same bias toward review on unusual text.
+  stripped only outside string literals — multiline strings carry their
+  state across physical lines, so their content lines are fingerprinted
+  and never comment-truncated: an enum label or a multiline default's
+  later lines change the digest — member bodies ignored and the same
+  bias toward review on unusual text.
   A standalone annotation line binds to the member it decorates across
   every Godot-valid form — comments, blank lines, stacked annotation
   sequences, space-separated argument lists and multiline or
@@ -242,11 +265,21 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   never a pending annotation, so a public rename on that line flips the
   digest even when a private member follows on the next line; a member
   written on a multiline annotation's closing line is its own declaration
-  carrying the completed annotation, so the private member that follows
-  can never merge with — and discard — it; an explicitly
+  carrying the completed annotation, bound with the scope the annotation
+  opened in — never the closing line's physical indentation, so a
+  dedented closing bracket cannot pop the owning class and detach an
+  export from the member it decorates — so the private member that
+  follows can never merge with — and discard — it; an inline-annotated
+  class head (`@warning_ignore("...") class A:`) opens and names its
+  scope exactly like a bare class line, so the members inside keep
+  their owning class in the digest; an explicitly
   exported property stays in the surface even under a private `_`-prefixed
   name (the
-  Inspector shows it), and the surface adapter decodes piped stdin as
+  Inspector shows it) — member visibility is decided by the declared
+  name alone, scanned string-aware past owner prefixes and annotation
+  arguments, so private-looking text in a default value or an
+  annotation argument can never hide a public member — and the surface
+  adapter decodes piped stdin as
   UTF-8 explicitly, so a non-UTF-8 Windows console encoding cannot
   mojibake Unicode class names into shared owners. Bracket counting ignores
   brackets inside string literals, so a parameter's string default containing

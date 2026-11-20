@@ -59,31 +59,121 @@ GD_BRACKET = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 GD_CLASS = re.compile(r"\bclass\b")
 GD_CLASS_NAME = re.compile(r"\bclass\s+([^\W\d]\w*)")
 GD_FUNC = re.compile(r"\b(?:static\s+)?func\b")
-GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal|enum)\s+_")
 GD_ANNOTATION_START = re.compile(r"^@[A-Za-z_]\w*")
 GD_ANNOTATION_TOKEN = re.compile(r"@[A-Za-z_]\w*")
 GD_EXPORTED = re.compile(r"@export")
+GD_MEMBER_NAME = re.compile(r"(?:static\s+)?(?:func|var|const|signal|enum)\s+"
+                            r"([^\W\d]\w*)")
+GD_OWNER = re.compile(r"[^\W\d]\w*(?::[^\W\d]\w*)*::")
 
 
-def _strip_comment(line):
-    """Comment-free prefix of one line: a '#' outside a string literal
-    starts a comment, so a quoted default like "#red" stays in the
-    declaration instead of silently truncating it."""
-    quote = None
-    escaped = False
-    for i, ch in enumerate(line):
-        if quote:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-        elif ch in "\"'":
+def _scan_line(line, state, close_from=None):
+    """Scan one physical line carrying a multiline-string state across
+    lines ('\"\"\"', "'''" or None). Returns (text, delta, end_state,
+    close): text is the line with a comment removed — a '#' outside
+    every string ends it — and string contents preserved, since the
+    digest fingerprints declaration text including string defaults;
+    delta is the line's net bracket change outside string literals;
+    end_state is the multiline-string carry; and close is the index
+    just past the bracket that brought the running depth (starting at
+    close_from) back to zero, or None. A multiline string's content
+    lines are string content, never comments or structure, so a '#' or
+    a bracket inside them can neither truncate a declaration nor close
+    an annotation's arguments."""
+    out = []
+    delta = 0
+    pos = 0
+    n = len(line)
+    while pos < n:
+        if state:
+            found = line.find(state, pos)
+            if found < 0:
+                out.append(line[pos:])
+                return "".join(out), delta, state, None
+            out.append(line[pos:found + 3])
+            pos = found + 3
+            state = None
+            continue
+        ch = line[pos]
+        if ch == "#":
+            break
+        if ch in "\"'":
+            if line.startswith(ch * 3, pos):
+                state = ch * 3
+                out.append(ch * 3)
+                pos += 3
+                continue
             quote = ch
-        elif ch == "#":
-            return line[:i]
-    return line
+            escaped = False
+            out.append(ch)
+            pos += 1
+            while pos < n:
+                c2 = line[pos]
+                out.append(c2)
+                pos += 1
+                if escaped:
+                    escaped = False
+                elif c2 == "\\":
+                    escaped = True
+                elif c2 == quote:
+                    break
+            continue
+        if ch in GD_BRACKET:
+            if close_from is not None:
+                close_from += GD_BRACKET[ch]
+                if close_from == 0:
+                    out.append(ch)
+                    return "".join(out), delta, None, pos + 1
+            delta += GD_BRACKET[ch]
+        out.append(ch)
+        pos += 1
+    return "".join(out), delta, state, None
+
+
+def _declaration_head(stripped):
+    """Index where a line's declaration keyword begins — past any
+    inline annotation sequence with balanced single-line arguments —
+    so a class declared behind its annotations
+    (`@warning_ignore("...") class A:`) opens and names its scope
+    exactly like a bare `class A:` line and the members inside keep
+    their owning class in the digest. Returns 0 when the line begins
+    with no annotation."""
+    pos = 0
+    while pos < len(stripped):
+        while pos < len(stripped) and stripped[pos].isspace():
+            pos += 1
+        if pos == len(stripped):
+            return pos
+        head = GD_ANNOTATION_TOKEN.match(stripped, pos)
+        if head is None:
+            return pos
+        pos = head.end()
+        while pos < len(stripped) and stripped[pos].isspace():
+            pos += 1
+        if pos < len(stripped) and stripped[pos] == "(":
+            quote = escaped = None
+            depth = 0
+            while pos < len(stripped):
+                ch = stripped[pos]
+                if quote:
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif ch == quote:
+                        quote = None
+                elif ch in "\"'":
+                    quote = ch
+                elif ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth -= 1
+                pos += 1
+                if depth == 0:
+                    break
+            if depth:
+                return pos
+    return pos
 
 
 def run_check(command, cwd=None, timeout=120):
@@ -133,29 +223,6 @@ def lint(project, policy="godot.toml"):
     result = run_check([binary, *files], cwd=project)
     print(result["output"])
     return result["exit"]
-
-
-def _bracket_depth(text):
-    """Net open brackets of a declaration fragment, ignoring brackets
-    inside string literals: a quoted ')' is data, not structure, so
-    a multiline signature cannot end inside a parameter's string
-    default."""
-    quote = None
-    escaped = False
-    depth = 0
-    for ch in text:
-        if quote:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-        elif ch in "\"'":
-            quote = ch
-        else:
-            depth += GD_BRACKET.get(ch, 0)
-    return depth
 
 
 def _annotation_only(stripped):
@@ -220,65 +287,100 @@ def _surface_blocks(source):
     becomes its own block otherwise, so moving an annotation between
     members changes the payload even though its text is identical.
     An inline-decorated declaration — annotations and the member on
-    one line — is its own declaration block, never a pending
-    annotation.
-    Whitespace and comments between an annotation and its member do not break
-    the run — Godot binds the decorator across them — and a multiline
-    annotation's arguments collect until its brackets close.
-    Skipping a member an inner class declared would let a public change
-    pass unreviewed; capturing one no class ever declared merely asks
-    for review, which is the deliberate bias."""
+    one line, stacked tokens included — is its own declaration block,
+    never a pending annotation. Whitespace and comments between an
+    annotation and its member do not break the run — Godot binds the
+    decorator across them — and a multiline annotation's arguments
+    collect until its brackets close, carrying any open multiline
+    string: a member sharing the closing line binds with the scope the
+    annotation OPENED in, never the physical closing line's
+    indentation, so a dedented closing bracket cannot pop the owning
+    class and detach an export from the member it decorates. A
+    declaration's own multiline strings are part of its block: their
+    content lines are string content — a '#' inside them is a
+    default's text, not a comment — and an inline-annotated class
+    (`@warning_ignore("...") class A:`) opens its scope and names its
+    members exactly like a bare class line. Skipping a member an inner
+    class declared would let a public change pass unreviewed; capturing
+    one no class ever declared merely asks for review, which is the
+    deliberate bias."""
     blocks, block, depth = [], [], 0
     scopes = []  # (indent, kind, class name); name only for class scopes
     pending = []  # completed standalone annotations awaiting their member
     pending_buffer, pending_depth, pending_prefix = [], 0, []
+    pending_scopes, pending_indent, pending_state = [], 0, None
+    state = None  # multiline-string carry for the open declaration block
     for raw in source.splitlines():
-        line = _strip_comment(raw)
-        if depth > 0:
-            block.append(line.strip())
-            depth = max(0, depth + _bracket_depth(line))
-            if depth == 0:
+        if depth > 0 or state:
+            # A declaration's continuation: open brackets or an open
+            # multiline string — its content lines are part of the
+            # declaration the digest fingerprints.
+            text, delta, state, _ = _scan_line(raw, state)
+            block.append(text.strip())
+            depth = max(0, depth + delta)
+            if depth == 0 and not state:
                 blocks.append(" ".join(block))
                 block = []
             continue
-        if pending_depth:
-            # A multiline annotation's arguments continue across
-            # lines; the run stays open so the completed annotation
-            # still binds to the member that follows it. When the
-            # brackets close mid-line, only the closing fragment
-            # joins the annotation: a member sharing the closing
-            # line is its own declaration, reached through the
-            # normal path below, so the completed annotation binds
-            # to it exactly like a member on the next line and a
-            # private member that follows can never merge with —
-            # and discard — the member that closed the annotation.
-            quote = escaped = None
-            depth_here = pending_depth
-            close = None
-            for i, ch in enumerate(line):
-                if quote:
-                    if escaped:
-                        escaped = False
-                    elif ch == "\\":
-                        escaped = True
-                    elif ch == quote:
-                        quote = None
-                elif ch in "\"'":
-                    quote = ch
-                else:
-                    depth_here += GD_BRACKET.get(ch, 0)
-                    if depth_here == 0:
-                        close = i + 1
-                        break
+        if pending_depth or pending_state:
+            # A multiline annotation's arguments continue across lines,
+            # carrying any open multiline string, and the run stays open
+            # so the completed annotation still binds to the member that
+            # follows it. When the brackets close mid-line, only the
+            # closing fragment joins the annotation: a member sharing the
+            # closing line is its own declaration, bound with the scope
+            # the annotation OPENED in — never the physical closing
+            # line's indentation — so a private member that follows can
+            # never merge with, and discard, the member that closed the
+            # annotation.
+            head, delta, pending_state, close = _scan_line(raw, pending_state,
+                                                           pending_depth)
             if close is None:
-                pending_buffer.append(line.strip())
-                pending_depth = max(0, pending_depth + _bracket_depth(line))
+                pending_buffer.append(head.strip())
+                pending_depth = max(0, pending_depth + delta)
                 continue
-            head, line = line[:close], line[close:]
             pending_buffer.append(head.strip())
-            pending.append(" ".join([*pending_prefix, *pending_buffer]))
+            completed = " ".join([*pending_prefix, *pending_buffer])
             pending_buffer, pending_prefix = [], []
-            pending_depth = 0
+            pending_depth, pending_state = 0, None
+            tail, tail_delta, tail_state, _ = _scan_line(raw[close:], None)
+            if not tail.strip() or not GD_DECLARATION.match(tail.strip()):
+                # Nothing declarative shares the closing line: the
+                # completed annotation waits for the next member exactly
+                # like a standalone line.
+                pending.append(completed)
+                continue
+            scopes[:] = pending_scopes
+            owner = ".".join(name for _, _, name in scopes if name)
+            prefix = owner + "::" if owner else ""
+            stripped_tail = tail.strip()
+            # Annotations already stashed in this run decorate the
+            # closing-line member too: they join its block exactly like
+            # the completed one, never the member that follows.
+            block = [" ".join([*pending, completed, prefix + stripped_tail])]
+            pending = []
+            depth = tail_delta
+            state = tail_state
+            if depth == 0 and not state:
+                blocks.append(" ".join(block))
+                block = []
+            head_at = _declaration_head(stripped_tail)
+            kind = ("class" if GD_CLASS.match(stripped_tail[head_at:])
+                    else "func" if GD_FUNC.match(stripped_tail[head_at:])
+                    else "other")
+            if kind == "class":
+                named = GD_CLASS_NAME.search(stripped_tail[head_at:])
+                if named is None:
+                    # A parse seam refuses cleanly on a shape it did not
+                    # expect (a class scope this parser cannot name)
+                    # instead of raising a bare AttributeError.
+                    raise ValueError(f"a class declaration needs a name: "
+                                     f"{stripped_tail!r}")
+                scopes.append((pending_indent, kind, named.group(1)))
+            elif kind == "func":
+                scopes.append((pending_indent, kind, None))
+            continue
+        line, delta, state, _ = _scan_line(raw, None)
         if not raw.strip() or not line.strip():
             # Blank lines and comment-only lines are invisible to
             # binding: Godot decorates across both, so the run stays
@@ -306,23 +408,27 @@ def _surface_blocks(source):
                 # Any standalone annotation line — simple, parenthesized
                 # or spanning lines — decorates the next member of this
                 # class scope; it opens no block and pushes no scope.
-                annotation_depth = _bracket_depth(line)
-                if annotation_depth > 0:
+                if delta > 0 or state:
                     pending_prefix, pending_buffer = [prefix + stripped], []
-                    pending_depth = annotation_depth
+                    pending_depth, pending_state = delta, state
+                    pending_scopes, pending_indent = list(scopes), indent
+                    # The string carry now belongs to the pending run,
+                    # not to an open declaration block.
+                    state = None
                 else:
                     pending.append(prefix + stripped)
                 continue
             block = [" ".join([*pending, prefix + stripped])]
             pending = []
-            depth = _bracket_depth(line)
-            if depth == 0:
+            depth = delta
+            if depth == 0 and not state:
                 blocks.append(" ".join(block))
                 block = []
-        kind = ("class" if GD_CLASS.match(stripped)
-                else "func" if GD_FUNC.match(stripped) else "other")
+        head_at = _declaration_head(stripped)
+        kind = ("class" if GD_CLASS.match(stripped[head_at:])
+                else "func" if GD_FUNC.match(stripped[head_at:]) else "other")
         if kind == "class":
-            named = GD_CLASS_NAME.search(stripped)
+            named = GD_CLASS_NAME.search(stripped[head_at:])
             if named is None:
                 # A parse seam refuses cleanly on a shape it did not expect
                 # (a class scope this parser cannot name) instead of raising
@@ -341,6 +447,51 @@ def _surface_blocks(source):
     return blocks
 
 
+def _member_is_private(block):
+    """True when the member a surface block declares is itself private:
+    an underscore-prefixed name after the declaration keyword. The
+    block is scanned string-aware past its owner prefixes and annotation
+    arguments, so neither an annotation's argument nor a member's
+    default value can decide visibility — Godot reports the declared
+    name, and the digest must too, so a public rename inside
+    `var health = "var _private"` stays a visible public change."""
+    pos = 0
+    while pos < len(block):
+        while pos < len(block) and block[pos].isspace():
+            pos += 1
+        owner = GD_OWNER.match(block, pos)
+        if owner is not None:
+            pos = owner.end()
+            continue
+        head = GD_ANNOTATION_TOKEN.match(block, pos)
+        if head is None:
+            break
+        pos = head.end()
+        if pos < len(block) and block[pos] == "(":
+            quote = escaped = None
+            depth = 0
+            while pos < len(block):
+                ch = block[pos]
+                if quote:
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif ch == quote:
+                        quote = None
+                elif ch in "\"'":
+                    quote = ch
+                elif ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth -= 1
+                pos += 1
+                if depth == 0:
+                    break
+    named = GD_MEMBER_NAME.match(block, pos)
+    return named is not None and named.group(1).startswith("_")
+
+
 def surface(source):
     """SHA-256 over a GDScript file's public surface: complete class-scope
     declarations, each qualified by its owning class — so moving a member
@@ -356,10 +507,13 @@ def surface(source):
     # private name — the Inspector shows it — so its annotated declaration
     # stays in the surface; any @export* annotation keeps the member it
     # decorates, over-inclusion biasing toward review. Every other
-    # _-prefixed member remains invisible.
+    # member's visibility is decided by its own declared name, never by
+    # string contents: a default or an annotation argument naming
+    # private-looking text cannot hide a public member, and a private
+    # member whose default carries public-looking text stays private.
     payload = json.dumps(sorted(
         block for block in _surface_blocks(source)
-        if not GD_PRIVATE.search(block) or GD_EXPORTED.search(block)))
+        if not _member_is_private(block) or GD_EXPORTED.search(block)))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 

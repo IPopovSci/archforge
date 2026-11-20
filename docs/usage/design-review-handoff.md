@@ -107,7 +107,40 @@
 > judgment call about language-owned behavior is settled against the
 > language runtime's verified record, never against the harness's own
 > output, and a disclosed "invalid input" classification is a
-> prediction about the language that gets probed like one. Remaining work: ORCH-1
+> prediction about the language that gets probed like one. The external
+> round-9 review (against `fd9e02f`, persisted verbatim under
+> `.harness/reviews/` as `fd9e02f-round9.md`) reported eight findings —
+> six P1, two P2 — all repaired through FIX-LANGUAGE-ADAPTER-010: a
+> dedented multiline-annotation closing line popped the owning class and
+> detached an export from the private member it decorated, sequential
+> escape passes re-decoded a decoded backslash so the boundary check
+> authorized the wrong file, same-line extends clauses skipped the
+> dependency check, both adapters restarted string state per physical
+> line so a multiline string erased interface and import evidence, an
+> inline-annotated class opened no scope so members lost their owner,
+> private-looking text in a member's string hid a public rename, a raw
+> backslash path failed though declared, and a CP1251 console lost the
+> Unicode dependency diagnostic mid-report. The honest record: finding 1
+> was a VERIFIED regression from FIX-009 whose acceptance control
+> mirrored the design's own assumption — the inner-class control aligned
+> the closing line's indentation with the annotation's opening, a
+> fixture shaped like the assumption that could only ever pass — so the
+> CASE-19 rule is now standing process: acceptance controls must VARY
+> the dimension a design assumes (indentation, position, delimiter,
+> code page), because a control that reproduces the assumption's shape
+> is a mirror, not a test. This contract also carried the cycle's first
+> landed-acceptance amendment: finding 7's backslash-separator rule
+> rewrites two exact message strings pinned by
+> `tests/test_fix_language_adapter_009.py` —
+> `imports missing script lib/\UFFFFFF.gd` became
+> `imports missing script lib/UFFFFFF.gd` (the literal out-of-range
+> escape's backslash normalizes to a separator) and
+> `imports missing script lib/\u0041b.gd` became
+> `imports missing script lib/u0041b.gd` (the raw operand's backslash
+> normalizes and the redundant separator collapses) — amended inside
+> the contract with exact replacement strings rather than silently
+> broken or quietly kept.
+> Remaining work: ORCH-1
 > and
 > one
 > nonblocking maintenance risk from the final review: the
