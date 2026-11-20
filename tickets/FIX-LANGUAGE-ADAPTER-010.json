@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-010",
+  "intent": "Repair the eight findings of the external round-9 review of fd9e02f, one a verified FIX-009 regression: a dedented multiline-annotation closing line pops the owning class and drops an exported private member; sequential escape passes re-decode a decoded backslash so the boundary check authorizes the wrong file; same-line extends clauses skip dependency enforcement; both adapters restart string state per physical line so a multiline string erases interface and import evidence; an inline-annotated class opens no scope so members lose their owner; private-looking text in a member's string hides a public rename; a raw backslash path fails though declared; and a CP1251 console loses the Unicode dependency diagnostic mid-report.",
+  "components": [
+    "scripts.godot_check",
+    "scripts.godot_boundaries"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR10-SCOPECARRY": "A multiline annotation's closing line carries the opening's scope: the member written after the closing bracket binds in the class the annotation opened in, regardless of the line's physical indentation, so a dedented closing line keeps an exported private member visible and its rename flips the digest, while every aligned closing-line outcome landed in FIX-009 keeps its exact block text.",
+    "REQ-REPAIR10-ONCEPASS": "Escape decoding is a single left-to-right pass: a decoded backslash is path text, never a new escape, so res://lib\\u005cU000041.gd resolves to lib/U000041.gd and carries the plain spelling's verdict — failing undeclared and passing declared together — and every landed six-digit, surrogate-pair, missing-target, BMP and out-of-range outcome keeps a fail-visible form.",
+    "REQ-REPAIR10-EXTENDS": "The inheritance clause matches wherever Godot permits it: extends after a named or inner class head on the same line reports exactly the line-start form's undeclared dependency and passes declared with it, while an identifier containing extends never matches.",
+    "REQ-REPAIR10-MLSTRING": "Multiline strings carry their state across physical lines in both adapters: an Inspector enum label, a multiline default's later lines and a preload after a string's closing quotes all change the digest or report the dependency they change in Godot, and a # inside a multiline string is content, never a truncation.",
+    "REQ-REPAIR10-CLASSHEAD": "A class declared behind inline annotations opens and names its scope exactly like a bare class line: moving a member between two identically-annotated classes flips the digest, and every bare, named and inner-class ownership outcome landed in FIX-007 through FIX-009 keeps its exact block text.",
+    "REQ-REPAIR10-DECLNAME": "Visibility comes from the member's declared name, scanned string-aware past owner prefixes and annotation arguments: a public rename inside a string-carrying default flips the digest, an annotation argument naming private-looking text cannot hide its member, and every landed private, exported-private and annotation-only outcome keeps its visibility.",
+    "REQ-REPAIR10-SLASH": "After the literal's own rules, a raw or decoded backslash is a separator and redundant separators collapse: a declared raw backslash path passes exactly like its forward-slash control and fails undeclared naming the normalized text, with the two landed FIX-009 message assertions amended to the normalized spellings.",
+    "REQ-REPAIR10-REPORT": "The boundary CLI writes UTF-8 with replacement: under a legacy console encoding a Unicode-named dependency still exits 1 with the full report on stdout and no UnicodeEncodeError, and the UTF-8 output path is unchanged."
+  },
+  "unknowns": []
+}
