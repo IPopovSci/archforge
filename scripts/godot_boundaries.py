@@ -33,9 +33,11 @@ from pathlib import Path
 
 CLASS_NAME = re.compile(r"^\s*class_name\s+([^\W\d]\w*)", re.MULTILINE)
 IDENTIFIER = re.compile(r"[^\W\d]\w*")
-# Both quote styles are extracted for preload/load and extends, with
-# backslash escapes allowed inside the quoted path — a GDScript string
-# like 'captain\'s_log.gd' names a real file — and extraction runs on
+# Every quoted form is extracted for preload/load and extends —
+# ordinary, raw-prefixed and triple-quoted, in both quote styles —
+# with backslash escapes allowed inside non-raw operands, so a
+# GDScript string like 'captain\'s_log.gd' names a real file — and
+# extraction runs on
 # comment-free source, so a preload mentioned only in a comment is
 # speech about a dependency, never the dependency itself. Relative
 # paths resolve by operation: load() resolves against the project root
@@ -46,8 +48,16 @@ IDENTIFIER = re.compile(r"[^\W\d]\w*")
 # literal `.gd` suffix cannot appear in the pattern and the `.gd`
 # suffix is checked case-sensitively on the decoded path (Godot style
 # is lowercase).
+_TRIPLE_DOUBLE = '"""'
+_TRIPLE_SINGLE = "'''"
+_QUOTED = ("r?(?:"
+           + _TRIPLE_DOUBLE + r'(?:[^"\\]|\\.|"(?!""))*' + _TRIPLE_DOUBLE
+           + "|" + _TRIPLE_SINGLE + r"(?:[^'\\]|\\.|'(?!''))*" + _TRIPLE_SINGLE
+           + r'|"(?:[^"\\]|\\.)+"'
+           + r"|'(?:[^'\\]|\\.)+')")
 SCRIPT_URL = re.compile(
-    r"""(?:(?P<verb>preload|load)\s*\(\s*(?P<url>"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+'))|(?P<extends_line>^\s*extends\s+(?P<epath>"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+'))""",
+    r'(?:(?P<verb>preload|load)\s*\(\s*(?P<url>' + _QUOTED + r'))'
+    r'|(?P<extends_line>^\s*extends\s+(?P<epath>' + _QUOTED + r'))',
     re.MULTILINE)
 COMMENT_LINE = re.compile(r"^\s*#", re.MULTILINE)
 AUTOLOAD_SECTION = re.compile(r"^\[autoload\]\s*$([\s\S]*?)(?=^\[|\Z)", re.MULTILINE)
@@ -58,15 +68,20 @@ ABSOLUTE_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"']*)["']""")
 
 def _unescape_path(text):
     """Resolve the escapes a quoted GDScript path can carry — quote
-    and backslash escapes, \\uXXXX, Godot's six-digit or eight-digit
-    capital-U escape, and UTF-16 surrogate pairs, which Godot
-    accepts for astral characters — so the decoded string names the
+    and backslash escapes, \\uXXXX, Godot's six-digit capital-U escape
+    (exactly six digits: the character after six hex digits is literal
+    text, so \\U000041b.gd names Ab.gd, and a six-digit value beyond
+    the Unicode range stays literal because no real file can carry
+    it), and UTF-16 surrogate pairs, which Godot accepts for astral
+    characters — so the decoded string names the
     file Godot actually loads; every other escape stays literal, and
     none of those can form a script path."""
     text = re.sub(r"\\u([0-9a-fA-F]{4})",
                   lambda m: chr(int(m.group(1), 16)), text)
-    text = re.sub(r"\\U([0-9a-fA-F]{6,8})",
-                  lambda m: chr(int(m.group(1), 16)), text)
+    text = re.sub(r"\\U([0-9a-fA-F]{6})",
+                  lambda m: chr(int(m.group(1), 16))
+                  if int(m.group(1), 16) <= 0x10FFFF else m.group(0),
+                  text)
     text = re.sub(
         "[\ud800-\udbff][\udc00-\udfff]",
         lambda m: m.group(0).encode("utf-16", "surrogatepass").decode("utf-16"),
@@ -112,7 +127,18 @@ def scan(root):
         imports = []
         for match in SCRIPT_URL.finditer(_strip_comments(source)):
             verb = match.group("verb") or "preload"  # extends resolves like preload
-            url = _unescape_path((match.group("url") or match.group("epath"))[1:-1])
+            literal = match.group("url") or match.group("epath")
+            # A GDScript literal knows its own quoting: a raw literal
+            # keeps every backslash literal — its escapes never decode —
+            # and the operand is the content between the literal's own
+            # delimiters, single or triple, before any decoding runs.
+            raw = literal.startswith("r")
+            body = literal[1:] if raw else literal
+            if body[:3] == _TRIPLE_DOUBLE or body[:3] == _TRIPLE_SINGLE:
+                inner = body[3:-3]
+            else:
+                inner = body[1:-1]
+            url = inner if raw else _unescape_path(inner)
             if not url.endswith(".gd"):
                 # preload() and load() also accept scenes and resources;
                 # only a decoded script path is boundary evidence. The

@@ -61,6 +61,7 @@ GD_CLASS_NAME = re.compile(r"\bclass\s+([^\W\d]\w*)")
 GD_FUNC = re.compile(r"\b(?:static\s+)?func\b")
 GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal|enum)\s+_")
 GD_ANNOTATION_START = re.compile(r"^@[A-Za-z_]\w*")
+GD_ANNOTATION_TOKEN = re.compile(r"@[A-Za-z_]\w*")
 GD_EXPORTED = re.compile(r"@export")
 
 
@@ -159,17 +160,24 @@ def _bracket_depth(text):
 
 def _annotation_only(stripped):
     """True when a line carries only annotations — tokens with
-    optional balanced single-line arguments — and no declaration.
+    optional balanced single-line arguments, stacked tokens and
+    space-separated argument lists included — and no declaration.
     An inline-decorated member (`@onready var health := 1`) is its
     own declaration block, never a pending annotation: consuming
     the member that follows would let a private name discard a
     public declaration and hide its rename from review."""
     pos = 0
     while pos < len(stripped):
-        head = GD_ANNOTATION_START.match(stripped, pos)
+        while pos < len(stripped) and stripped[pos].isspace():
+            pos += 1
+        if pos == len(stripped):
+            return True
+        head = GD_ANNOTATION_TOKEN.match(stripped, pos)
         if head is None:
             return False
         pos = head.end()
+        while pos < len(stripped) and stripped[pos].isspace():
+            pos += 1
         if pos < len(stripped) and stripped[pos] == "(":
             quote = escaped = None
             depth = 0
@@ -195,8 +203,6 @@ def _annotation_only(stripped):
                 # Arguments continue on later lines: the line is
                 # annotation-only and the pending buffer collects.
                 return True
-        while pos < len(stripped) and stripped[pos].isspace():
-            pos += 1
     return True
 
 
@@ -238,13 +244,41 @@ def _surface_blocks(source):
         if pending_depth:
             # A multiline annotation's arguments continue across
             # lines; the run stays open so the completed annotation
-            # still binds to the member that follows it.
-            pending_buffer.append(line.strip())
-            pending_depth = max(0, pending_depth + _bracket_depth(line))
-            if not pending_depth:
-                pending.append(" ".join([*pending_prefix, *pending_buffer]))
-                pending_buffer, pending_prefix = [], []
-            continue
+            # still binds to the member that follows it. When the
+            # brackets close mid-line, only the closing fragment
+            # joins the annotation: a member sharing the closing
+            # line is its own declaration, reached through the
+            # normal path below, so the completed annotation binds
+            # to it exactly like a member on the next line and a
+            # private member that follows can never merge with —
+            # and discard — the member that closed the annotation.
+            quote = escaped = None
+            depth_here = pending_depth
+            close = None
+            for i, ch in enumerate(line):
+                if quote:
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif ch == quote:
+                        quote = None
+                elif ch in "\"'":
+                    quote = ch
+                else:
+                    depth_here += GD_BRACKET.get(ch, 0)
+                    if depth_here == 0:
+                        close = i + 1
+                        break
+            if close is None:
+                pending_buffer.append(line.strip())
+                pending_depth = max(0, pending_depth + _bracket_depth(line))
+                continue
+            head, line = line[:close], line[close:]
+            pending_buffer.append(head.strip())
+            pending.append(" ".join([*pending_prefix, *pending_buffer]))
+            pending_buffer, pending_prefix = [], []
+            pending_depth = 0
         if not raw.strip() or not line.strip():
             # Blank lines and comment-only lines are invisible to
             # binding: Godot decorates across both, so the run stays

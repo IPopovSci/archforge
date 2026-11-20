@@ -80,12 +80,17 @@ rejects duplicates project-wide.
 Cross-file coupling in GDScript happens through global `class_name`
 references (the one-shot code contains no `preload` at all), plus
 `preload`/`load`/`extends` of `res://` scripts. All three are extracted in
-both single- and double-quoted forms (GDScript allows either), and the
-quoted paths survive backslash escapes in either quote style — a GDScript
+every quoted form GDScript allows — ordinary, raw-prefixed and
+triple-quoted, in both quote styles — and the quoted paths survive
+backslash escapes (a raw literal keeps every backslash literal, so its
+escapes never decode): a GDScript
 string like `'captain\'s_log.gd'` names a real file, so the dependency
 stays visible, and backslash-Unicode escapes decode in quoted paths to the
 file Godot actually loads: alongside the `\uXXXX` BMP form, the decoder
-accepts Godot's six-digit and eight-digit capital-U escapes and UTF-16
+accepts Godot's capital-U escape, which consumes exactly six hex digits —
+the character after six hex digits is literal text, so `\U000041b.gd`
+names `Ab.gd`, and a six-digit value beyond the Unicode range stays
+literal because no real file can carry it — and UTF-16
 surrogate pairs, which Godot accepts for astral characters. Script-path
 operands are classified AFTER decoding — Godot accepts escaped spellings
 of every character, including the dot, so an escaped spelling carries
@@ -228,13 +233,17 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   stripped only outside string literals, member bodies and `_`-prefixed
   members ignored and the same bias toward review on unusual text.
   A standalone annotation line binds to the member it decorates across
-  every Godot-valid form — comments, blank lines and multiline or
+  every Godot-valid form — comments, blank lines, stacked annotation
+  sequences, space-separated argument lists and multiline or
   parenthesized arguments do not break the decorator run — so moving an
   `@export` between properties flips the digest, while an annotation moving
   together with its member behaves as before; an inline-decorated
   declaration (`@onready var health: int = 10`) is its own member block,
   never a pending annotation, so a public rename on that line flips the
-  digest even when a private member follows on the next line; an explicitly
+  digest even when a private member follows on the next line; a member
+  written on a multiline annotation's closing line is its own declaration
+  carrying the completed annotation, so the private member that follows
+  can never merge with — and discard — it; an explicitly
   exported property stays in the surface even under a private `_`-prefixed
   name (the
   Inspector shows it), and the surface adapter decodes piped stdin as

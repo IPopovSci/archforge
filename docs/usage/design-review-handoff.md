@@ -88,7 +88,26 @@
 > adjacency, and the reviewer demonstrated the defect with a three-line
 > script — so the acceptance-adjacency rule is now standing process: when
 > an engineer identifies a supported input that existing fixtures omit,
-> run that input before accepting the exception. Remaining work: ORCH-1
+> run that input before accepting the exception. The external round-8
+> review (against `7a22c41`, persisted verbatim under `.harness/reviews/`
+> as `7a22c41-round8.md`) reported four P1 findings, all repaired
+> through FIX-LANGUAGE-ADAPTER-009: stacked annotation sequences and
+> space-separated annotation argument lists classified as declarations
+> so moving them between members verified without approval, a member
+> written on a multiline annotation's closing line merging into the
+> private member that follows so both were dropped from the surface,
+> the capital-U escape consuming six to eight hex digits greedily so
+> it authorized the wrong file and crashed on out-of-range values, and
+> raw or triple-quoted preload/load/extends operands never extracted
+> at all. The honest record: findings 1 and 3 monetized FIX-008's own
+> disclosed judgment calls — the `^`-anchored pattern limitation
+> "classified stacked lines as invalid" and the eight-digit escape
+> probe that "checked which filename Archforge found" instead of what
+> Godot loads — so the CASE-17 rule is now standing process: a
+> judgment call about language-owned behavior is settled against the
+> language runtime's verified record, never against the harness's own
+> output, and a disclosed "invalid input" classification is a
+> prediction about the language that gets probed like one. Remaining work: ORCH-1
 > and
 > one
 > nonblocking maintenance risk from the final review: the
