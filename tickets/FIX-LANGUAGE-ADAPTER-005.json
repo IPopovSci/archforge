@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "FIX-LANGUAGE-ADAPTER-005",
+  "intent": "Repair six confirmed findings in the language-adapter boundary that the round-4 review of 9a909f9 reported and the round-5 re-review of c7f9a0c confirmed still open: a standalone annotation is not bound to the member it decorates, a bracket inside a string default ends a multiline signature, production references to test-only classes pass the boundary check, Unicode class names are refused or untracked, routing blesses numeric module rows the catalog refuses, and the vendored catalog copy dies without Pydantic. Two of the six violate promises FIX-LANGUAGE-ADAPTER-002 froze and one violates FIX-LANGUAGE-ADAPTER-003's; all six ride this one fresh contract so the evidence stays coherent instead of split across closed cycles.",
+  "components": [
+    "harness",
+    "scripts.godot_check",
+    "scripts.godot_boundaries",
+    "scripts.doc_catalog"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "REQ-REPAIR5-ANNOTATE": "The surface fingerprint binds a standalone annotation to the member it decorates: moving an @export (or any annotation line) from one property to another flips the digest, while an annotation moving together with its member, a deleted annotation and every existing single-line and multiline form keep their current digest behavior.",
+    "REQ-REPAIR5-BRACKET": "Bracket counting ignores brackets inside string literals: a parameter's string default containing a closing bracket no longer ends a multiline signature, so a type change in any following parameter flips the digest, and every existing multiline-signature, quoted-default and function-local case keeps its current behavior.",
+    "REQ-REPAIR5-TESTREF": "The boundary check resolves class names declared in test files for production-reference lookup: a production script using a test-only class name fails exactly like loading the same class by its res://tests/ path, while harness-derived acceptance files still pass their own coverage and routine edits after a verified ticket.",
+    "REQ-REPAIR5-UNICODE": "Godot-legal Unicode identifiers are first-class: a Unicode inner-class name fingerprints like any named class instead of being refused, and a Unicode class_name declaration is tracked by the boundary checker's lookup instead of being invisible.",
+    "REQ-REPAIR5-ROUTE": "Routing and the catalog agree on type-malformed convention rows: a numeric module path leaves the whole policy's components unowned and routes FULL exactly as the catalog refuses the policy, while valid rows keep their current routing.",
+    "REQ-REPAIR5-CATALOG": "The vendored catalog copy starts and degrades without the compiler's dependencies: a dependency-free Python project renders its catalog through the vendored script exactly as it did before the language-adapter rounds, and the compiler-backed derivation is unchanged where the compiler is present."
+  },
+  "unknowns": []
+}
