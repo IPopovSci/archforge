@@ -1,5 +1,9 @@
 # Godot and GDScript support
 
+The reviewed baseline is FIX-010 at `68df898`. Before relying on a green
+GDScript check, consult the known cases involving annotation stacks,
+multiline strings and dependency extraction. [Round-10 closeout and guidance](design-review-handoff.md#language-adapter-closeout-after-fix-010)
+
 The harness verification stack (Trail graph, Tach boundaries, pytest) is
 Python-native. This page records what exists today for Godot projects, what
 was validated against the real one-shot experiment
@@ -112,9 +116,9 @@ lowercase). Extraction runs on
 comment-free source: an import mentioned only in a comment is speech about
 a dependency rather than the dependency itself, and comment text never
 counts as a class reference either — whole-line or trailing. The
-string state carries across physical lines, so a multiline string's
-continuation lines are string content: a `#` inside them never
-truncates a line — a real preload after the closer survives — while a
+string state carries across physical lines. A real preload after an ordinary
+multiline string closer survives a `#` in the string. An escaped triple
+delimiter can still make that hash hide the preload. A
 preload spelled inside a multiline string's content can surface as a
 false edge, fail-visible, exactly like the identifier
 over-approximation below. Relative
@@ -251,16 +255,15 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   enums, static members and multiline signatures: `class_name`, `extends`,
   `class`, `func`, `signal` and public `var`/`const` lines, with comments
   stripped only outside string literals — multiline strings carry their
-  state across physical lines, so their content lines are fingerprinted
-  and never comment-truncated: an enum label or a multiline default's
-  later lines change the digest — member bodies ignored and the same
-  bias toward review on unusual text.
-  A standalone annotation line binds to the member it decorates across
-  every Godot-valid form — comments, blank lines, stacked annotation
-  sequences, space-separated argument lists and multiline or
-  parenthesized arguments do not break the decorator run — so moving an
-  `@export` between properties flips the digest, while an annotation moving
-  together with its member behaves as before; an inline-decorated
+  state across physical lines. Changing a word in a multiline default or
+  enum label changes the digest. Whitespace-only changes inside the string
+  can collide, and a function-local multiline string can enter the digest.
+  The tested standalone forms include stacked annotations, space-separated
+  argument lists, and multiline or parenthesized arguments. Godot binds
+  across blank lines and comments. Moving an `@export` between properties
+  changes the digest in these tests. One exception is an annotation-only
+  suffix such as `) @export` on a multiline annotation's closing line.
+  An inline-decorated
   declaration (`@onready var health: int = 10`) is its own member block,
   never a pending annotation, so a public rename on that line flips the
   digest even when a private member follows on the next line; a member

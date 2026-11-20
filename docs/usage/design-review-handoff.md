@@ -1,5 +1,23 @@
 # Archforge design review handoff
 
+## Language adapter closeout after FIX-010
+
+**Decision at `68df898`: pause the adapter repair cycle.** Archforge demonstrated native component ownership, compilation, requirement-linked cases and approval of interface changes reported by the adapter. The GDScript adapter remains useful with human review. Three known cases below can silently pass its checks. Treat a green result on those forms as requiring a direct check in Godot before accepting the change. [Original feature contract](../../tickets/FEAT-LANGUAGE-ADAPTER-001.json)
+
+All eight round-9 reproductions closed. Headless Godot 4.7.2 on Windows and the landed adapter agreed on the dedented export, inline class ownership, public names with private-looking string defaults, and the changed enum hint and multiline default. Those five edits now route FULL and detached verification requests interface approval. The boundary CLI checks the intended file after one-pass decoding, catches named and inner same-line inheritance, preserves a preload after the original multiline string, and handles raw backslashes. Each real dependency failed undeclared and passed declared. The CP1251 capture retained the Unicode filename and the failure message. [Repair contract](../../tickets/FIX-LANGUAGE-ADAPTER-010.json)
+
+| Open finding | Reproduction and observed effect |
+|---|---|
+| P1 · An export can lose its property | End a multiline `@warning_ignore(...)` with `) @export` on a line of its own. Move the annotation group from public property A to B. Godot moves the Inspector flag. Archforge returns the same digest, routes STANDARD and accepts the change. Regression from `fd9e02f`. |
+| P1 · A real preload can disappear | Inside a triple-double-quoted string, put a backslash before three double quotes, then a `#`, the real closer, and a literal preload on the same line. Godot loads the target. The boundary CLI exits 0 with its module undeclared. The preceding revision rejected that edge. |
+| P1 · Whitespace in an exported string can change unnoticed | Inside an `@export_multiline` default, indent a content line by two spaces or replace its newline with a space. Godot returns different string bytes in both cases. The digest stays equal and detached verification accepts both. This also occurred on `fd9e02f`. |
+| P2 · A private rename can require approval | Rename `_state` to `_value` inside `Outer.Inner`. The dotted owner prefix prevents private-name recognition. The rename now routes FULL and verification asks for public-interface approval. |
+| P2 · A function-body edit can require approval | Change the second line of a function-local triple-quoted string. Its contents enter the public digest, even though the method signature is identical. This and the nested-private case both stayed routine on `fd9e02f`. |
+
+**When resuming during game development**, record the first affected game edit, the exact Godot version and the discrepancy. Compare the Inspector property or default directly for surface changes. For dependencies, compare the loaded script's `resource_path` with the importing module's `depends_on`. For the two false alarms, inspect the diff and scope the approval to the reviewed revision. Before using the adapter as the sole approval or dependency gate, settle which GDScript forms it supports and how it will signal uncertainty. Reuse these cases to evaluate a parser or a conservative fallback inside the adapter.
+
+Independent verification passed all 193 tests, Ruff, Tach and the document catalog. The actual eight-path implementation diff routed FULL. The full local reproductions and verification record are in `.harness/reviews/68df898-round10.md`. The landed contract and its eight passing requirement links are archived under `.harness/closures/FIX-LANGUAGE-ADAPTER-010/`.
+
 > **Status follow-up (2026-11-19, second revision):** items 1, 2, 3, 4 and 5
 > below are closed. The six executable failures were fixed in one repair
 > commit (`85df177`) and each ticket
