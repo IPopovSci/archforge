@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "DOC-INTAKE-1",
+  "intent": "Turn a versioned design document into a reviewable hierarchy of source sections, obligations and draft leaf tickets for ORCH-1. Use FEAT-DAG-001 for plan dependency validation. Preserve provenance and cross-section constraints through revision and review. Stop at a reviewed execution handoff.",
+  "components": [
+    "harness"
+  ],
+  "actions": [
+    "extend_behavior"
+  ],
+  "requirements": {
+    "INTAKE-SOURCE": "Index headings, nested sections and addressable spans deterministically at a pinned document revision and content digest. Preserve tables, examples and cross-references. Each reviewed obligation cites its exact source span or an explicitly approved derived decision.",
+    "INTAKE-COVERAGE": "Give every indexed span a disposition with a reason: mapped requirement, inherited constraint, contextual material, duplicate reference, deferred item or unresolved question. A reviewer checks semantic completeness, including multiple obligations in one span. Unresolved required items block the affected scope.",
+    "INTAKE-DECOMPOSE": "Use bounded source excerpts and relevant ancestor or referenced obligations for the ticketer. Emit schema-valid leaf tickets with stable requirement IDs, one observable outcome and controls. Split when independent acceptance and ownership permit it. Represent shared requirements once and reference them from all consumers.",
+    "INTAKE-HANDOFF": "Publish a versioned plan with source digest, group and leaf IDs, parent links, inherited constraints, explicit prerequisite IDs, ticket and requirement references, evidence pointers and review state. Reuse FEAT-DAG-001 validation. ORCH-1 receives a reviewed plan reference and chosen scope through the same interface as a hand-authored plan. Drafts cannot launch workers.",
+    "INTAKE-REVISION": "Re-importing identical input preserves IDs and yields no new tickets. On edited, moved, ambiguous or deleted spans, retain provenance, show what changed, invalidate affected obligations and dependency or integration approvals transitively, and leave unrelated work reusable subject to its revision checks.",
+    "INTAKE-INTEGRATION": "Record a parent-level acceptance example for behavior spanning leaves. Reject a plan that silently drops an inherited constraint, invents a dependency without a source or reviewed rationale, or claims all source obligations covered while a required span remains unresolved."
+  },
+  "unknowns": [
+    "Agree the single plan schema, revision identity and validator ownership with FEAT-DAG-001 and ORCH-1. Specify the first supported document representation and stable span matching rules for edited or moved content before compilation."
+  ],
+  "checks": []
+}
