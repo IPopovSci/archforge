@@ -60,7 +60,8 @@ GD_CLASS = re.compile(r"\bclass\b")
 GD_CLASS_NAME = re.compile(r"\bclass\s+([^\W\d]\w*)")
 GD_FUNC = re.compile(r"\b(?:static\s+)?func\b")
 GD_PRIVATE = re.compile(r"\b(?:func|var|const|signal|enum)\s+_")
-GD_ANNOTATION = re.compile(r"^@[A-Za-z_]\w*(?:\([^()]*\))?\s*$")
+GD_ANNOTATION_START = re.compile(r"^@[A-Za-z_]\w*")
+GD_EXPORTED = re.compile(r"@export")
 
 
 def _strip_comment(line):
@@ -169,12 +170,16 @@ def _surface_blocks(source):
     that declaration's block when one follows in the same scope and
     becomes its own block otherwise, so moving an annotation between
     members changes the payload even though its text is identical.
+    Whitespace and comments between an annotation and its member do not break
+    the run — Godot binds the decorator across them — and a multiline
+    annotation's arguments collect until its brackets close.
     Skipping a member an inner class declared would let a public change
     pass unreviewed; capturing one no class ever declared merely asks
     for review, which is the deliberate bias."""
     blocks, block, depth = [], [], 0
     scopes = []  # (indent, kind, class name); name only for class scopes
-    pending = []  # standalone annotations waiting for the member they decorate
+    pending = []  # completed standalone annotations awaiting their member
+    pending_buffer, pending_depth, pending_prefix = [], 0, []
     for raw in source.splitlines():
         line = _strip_comment(raw)
         if depth > 0:
@@ -184,18 +189,26 @@ def _surface_blocks(source):
                 blocks.append(" ".join(block))
                 block = []
             continue
-        if not line.strip():
-            # A blank line breaks the decorator run: each stashed
-            # annotation becomes its own block instead of binding to a
-            # member it cannot decorate.
-            blocks.extend(pending)
-            pending = []
+        if pending_depth:
+            # A multiline annotation's arguments continue across
+            # lines; the run stays open so the completed annotation
+            # still binds to the member that follows it.
+            pending_buffer.append(line.strip())
+            pending_depth = max(0, pending_depth + _bracket_depth(line))
+            if not pending_depth:
+                pending.append(" ".join([*pending_prefix, *pending_buffer]))
+                pending_buffer, pending_prefix = [], []
+            continue
+        if not raw.strip() or not line.strip():
+            # Blank lines and comment-only lines are invisible to
+            # binding: Godot decorates across both, so the run stays
+            # open instead of flushing each stashed annotation.
             continue
         expanded = raw.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip(" "))
         if scopes and indent <= scopes[-1][0]:
             # Leaving the scope the annotations were stashed in breaks
-            # the run exactly like a blank line.
+            # the run.
             blocks.extend(pending)
             pending = []
         while scopes and indent <= scopes[-1][0]:
@@ -208,11 +221,16 @@ def _surface_blocks(source):
         owner = ".".join(name for _, _, name in scopes if name)
         if not scopes or scopes[-1][1] == "class":
             prefix = owner + "::" if owner else ""
-            if GD_ANNOTATION.match(stripped):
-                # An annotation-only line decorates the next member of
-                # this class scope; it opens no block and pushes no
-                # scope of its own.
-                pending.append(prefix + stripped)
+            if GD_ANNOTATION_START.match(stripped):
+                # Any standalone annotation line — simple, parenthesized
+                # or spanning lines — decorates the next member of this
+                # class scope; it opens no block and pushes no scope.
+                annotation_depth = _bracket_depth(line)
+                if annotation_depth > 0:
+                    pending_prefix, pending_buffer = [prefix + stripped], []
+                    pending_depth = annotation_depth
+                else:
+                    pending.append(prefix + stripped)
                 continue
             block = [" ".join([*pending, prefix + stripped])]
             pending = []
@@ -235,8 +253,10 @@ def _surface_blocks(source):
     if block:
         blocks.append(" ".join(block))
     # Source end flushes any unterminated decorator run, one block per
-    # annotation, biased toward review.
+    # completed annotation, biased toward review.
     blocks.extend(pending)
+    if pending_buffer:
+        blocks.append(" ".join([*pending_prefix, *pending_buffer]))
     return blocks
 
 
@@ -251,8 +271,14 @@ def surface(source):
     ignored. Mirrors public_api_digest: a stable fingerprint for review
     approval, biased toward review on unusual text rather than toward
     silence."""
-    payload = json.dumps(sorted(block for block in _surface_blocks(source)
-                                if not GD_PRIVATE.search(block)))
+    # An explicitly exported property is public in Godot even under a
+    # private name — the Inspector shows it — so its annotated declaration
+    # stays in the surface; any @export* annotation keeps the member it
+    # decorates, over-inclusion biasing toward review. Every other
+    # _-prefixed member remains invisible.
+    payload = json.dumps(sorted(
+        block for block in _surface_blocks(source)
+        if not GD_PRIVATE.search(block) or GD_EXPORTED.search(block)))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -387,8 +413,15 @@ def main(argv=None):
     elif args.op == "cases":
         return cases(args.project, args.policy, args.report)
     elif args.op == "surface":
-        source = (Path(args.file).read_text(encoding="utf-8") if args.file
-                  else sys.stdin.read())
+        if args.file:
+            source = Path(args.file).read_text(encoding="utf-8")
+        else:
+            # The harness pipes UTF-8 regardless of the host's console
+            # encoding; decode stdin explicitly so a non-UTF-8 Windows
+            # default cannot mojibake Unicode class names into shared
+            # owners with identical digests.
+            sys.stdin.reconfigure(encoding="utf-8")
+            source = sys.stdin.read()
         print(surface(source))
         return 0
     else:

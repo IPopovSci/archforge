@@ -181,8 +181,19 @@ def _owned_source_files(cwd=None):
                 # contributes nothing and its components route FULL.
                 continue
             bases = [row["path"].rstrip("/") for row in rows]
-            for source in policy.get("components", {}).values():
-                if (isinstance(source, str) and path_of(source).is_file()
+            component_rows = policy.get("components", {})
+            if not isinstance(component_rows, dict) or any(
+                    not isinstance(source, str) for source in component_rows.values()):
+                # The catalog refuses a type-malformed [components] row
+                # exactly as it refuses a malformed [[modules]] row:
+                # routing must not bless the surviving rows of a policy the
+                # catalog rejects — the whole convention contributes nothing
+                # and its components route FULL. A well-typed row whose
+                # file is stale still skips individually: existence is
+                # per-row data, not a policy type error.
+                continue
+            for source in component_rows.values():
+                if (path_of(source).is_file()
                         and any(source == base or source.startswith(base + "/")
                                 for base in bases)):
                     owned.add(source)
@@ -694,6 +705,13 @@ def verify(contract, attempt, receipt):
             # an explicitly required check must not ride the lenient
             # empty-evidence path a default row takes.
             explicit = set(task.ticket.checks)
+            # The reserved marker is set per row from THIS contract alone: a
+            # caller that is itself a marked row must not leak the marker
+            # into a nested verification's default rows and flip an
+            # unmarked contract from pass to fail.
+            base_env = {k: v for k, v in os.environ.items()
+                       if k != "ARCHFORGE_EXPLICIT_CHECK"}
+            marked_env = {**base_env, "ARCHFORGE_EXPLICIT_CHECK": "1"}
             for name in task.checks:
                 if name in STRUCTURAL_CHECKS:
                     continue
@@ -701,8 +719,7 @@ def verify(contract, attempt, receipt):
                     problems.append(f"Unknown contract check: {name}")
                     continue
                 result = run(*commands[name], cwd=attempt, check=False,
-                             env=({**os.environ, "ARCHFORGE_EXPLICIT_CHECK": "1"}
-                                  if name in explicit else None))
+                             env=marked_env if name in explicit else base_env)
                 checks[name] = {"exit": result.returncode,
                                 "output": (result.stdout + result.stderr)[-3000:]}
                 # Exit 5 is pytest's empty suite: the row had nothing to
@@ -710,8 +727,12 @@ def verify(contract, attempt, receipt):
                 # is recorded, never failed. Requirement links still demand
                 # the acceptance file's own evidence, so a Python
                 # acceptance file that collects no test cannot slip through.
+                # The exemption never applies to a row the ticket explicitly
+                # declares — a contract that requires pytest asserts Python
+                # evidence exists.
                 if result.returncode and not (name == "pytest"
-                                              and result.returncode == 5):
+                                              and result.returncode == 5
+                                              and name not in explicit):
                     problems.append(f"{name} failed")
             if report.exists():
                 for case in ElementTree.parse(report).iter("testcase"):

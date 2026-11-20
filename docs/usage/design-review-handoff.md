@@ -56,7 +56,24 @@
 > verdicts — were repaired through FIX-LANGUAGE-ADAPTER-006, a fresh
 > contract because the compiler refuses a ticket whose acceptance file
 > already exists (FIX-004's `tests/test_fix_language_adapter_004.py` is
-> taken), so the FIX-004 repair round is done. Remaining work: ORCH-1 and
+> taken), so the FIX-004 repair round is done. The external round-6 review
+> (against `a37a5e4`, persisted verbatim under `.harness/reviews/` as
+> `a37a5e4-round6.md`) reported seven findings — four P1, three P2 — and
+> all seven were repaired through FIX-LANGUAGE-ADAPTER-007: standalone
+> annotations bind across comments, blank lines and multiline or
+> parenthesized arguments with explicitly exported private-named properties
+> kept in the public surface, the piped surface adapter decodes stdin as
+> UTF-8, `load()` resolves relative paths from the project root while
+> `preload()` and `extends` resolve from the importing script's directory,
+> a ticket-declared pytest row never rides the empty-suite exemption, the
+> explicit-check marker is per-contract and never inherited from the
+> calling environment, comment text is never a reference and
+> backslash-Unicode escapes decode in quoted paths, and a type-malformed
+> `[components]` row unowns the whole policy for routing. The handoff
+> record carries the honest note: the blank-line binding correction
+> supersedes part of FIX-005's own annotation design — the landed "a blank
+> line breaks the decorator run" rule was itself a defect Godot does not
+> have. Remaining work: ORCH-1 and
 > one
 > nonblocking maintenance risk from the final review: the
 > fixture's source check (`_expected_outcome` in `scripts/live_fixture.py`)

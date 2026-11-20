@@ -83,10 +83,15 @@ references (the one-shot code contains no `preload` at all), plus
 both single- and double-quoted forms (GDScript allows either), and the
 quoted paths survive backslash escapes in either quote style — a GDScript
 string like `'captain\'s_log.gd'` names a real file, so the dependency
-stays visible. Extraction runs on comment-free source: an import mentioned
-only in a comment is speech about a dependency rather than the dependency
-itself, and relative paths resolve against the importing script's own
-directory exactly like Godot's `preload`. Identifier
+stays visible, and backslash-Unicode escapes (`\uXXXX`/`\UXXXXXXXX`) decode
+in quoted paths to the file Godot actually loads. Extraction runs on
+comment-free source: an import mentioned only in a comment is speech about
+a dependency rather than the dependency itself, and comment text never
+counts as a class reference either — whole-line or trailing. Relative
+paths resolve by operation: `load()` resolves them from the project root
+(an implicit `res://`) exactly like Godot's runtime loader, while
+`preload()` and `extends` resolve them from the importing script's
+directory. Identifier
 references over-approximate by design — any mention of another
 module's `class_name` outside comments counts as a dependency, so the gate
 cannot miss a real reference at the cost of occasional false edges from string
@@ -185,7 +190,10 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   the gate that refuses it; a type-malformed convention policy is refused
   whole exactly as the catalog refuses it, so a module row whose path is not
   a string contributes nothing and every component of that policy routes
-  FULL), and shared test configuration under `tests/`
+  FULL, and the same holds for a type-malformed `[components]` row — a value
+  that is not a string unowns the whole policy for routing exactly as the
+  catalog refuses it, while a well-typed component row whose file is stale
+  still skips individually), and shared test configuration under `tests/`
   routes FULL while test source files of every managed language stay on the
   routine path. A ticket whose components all resolve to one native
   extension gets a native acceptance case file (`test_<id>.gd`) instead of
@@ -211,9 +219,15 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   `class`, `func`, `signal` and public `var`/`const` lines, with comments
   stripped only outside string literals, member bodies and `_`-prefixed
   members ignored and the same bias toward review on unusual text.
-  A standalone annotation line binds to the member it decorates — moving an
+  A standalone annotation line binds to the member it decorates across
+  every Godot-valid form — comments, blank lines and multiline or
+  parenthesized arguments do not break the decorator run — so moving an
   `@export` between properties flips the digest, while an annotation moving
-  together with its member behaves as before — and bracket counting ignores
+  together with its member behaves as before; an explicitly exported
+  property stays in the surface even under a private `_`-prefixed name (the
+  Inspector shows it), and the surface adapter decodes piped stdin as
+  UTF-8 explicitly, so a non-UTF-8 Windows console encoding cannot
+  mojibake Unicode class names into shared owners. Bracket counting ignores
   brackets inside string literals, so a parameter's string default containing
   `")"` no longer ends a multiline signature early. Unicode identifiers are
   first-class in the fingerprint: class-name matching accepts any
@@ -232,7 +246,10 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   row then fails closed when the policy declares no `[cases]` runner —
   configure the runner or drop the check from the ticket — while the
   unmarked default row keeps its lenient behavior and rides only when the
-  convention can run. An absent or
+  convention can run, and the marker itself is set per row from the current
+  contract alone, never inherited from the calling environment, so a
+  nested verification's default rows cannot be flipped by a marked caller.
+  An absent or
   empty `[cases]` table records no declared runner instead of failing every
   contract — the evidence row rides only when a runner exists — while a
   `[cases]` value that is not a table still fails closed. Verification
@@ -243,8 +260,10 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   case, and pytest cannot satisfy a native one. An empty Python suite
   (pytest exit 5, a mixed project with no Python test files) is recorded
   without failing a contract whose evidence comes from the other world —
-  requirement links still demand the acceptance file's own producer. The row
-  rides the `godot.toml` convention by default, alongside `gdlint`.
+  requirement links still demand the acceptance file's own producer, and
+  the exemption never applies to a pytest row the ticket explicitly
+  declares: a contract that requires pytest asserts Python evidence exists.
+  The row rides the `godot.toml` convention by default, alongside `gdlint`.
 - **Compatibility.** Default checks compose by convention: a Tach policy
   brings the Python rows (unchanged for every existing repository), a
   `godot.toml` brings the Godot rows, and a project carrying both runs both
