@@ -84,13 +84,13 @@ class Receipt(Record):
     requirement_test_links: dict[Identifier, list[str]]
 
 
-def run(*args, cwd=None, check=True, input=None):
+def run(*args, cwd=None, check=True, input=None, env=None):
     # The timeout is a hang failsafe, not a performance gate: it must
     # clear the slowest registered row — the full pytest suite a
     # contract's verification runs — with headroom for the suite's
     # growth, or verification starts failing on suite size alone.
     result = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8",
-                            errors="replace", timeout=600, input=input)
+                            errors="replace", timeout=600, input=input, env=env)
     if check and result.returncode:
         raise ValueError((result.stdout + result.stderr)[-4000:])
     return result
@@ -269,7 +269,11 @@ def check_commands(report, cases=None):
     project's tickets declare, such as the Godot boundary adapter under
     the root godot.toml convention. Evidence rows (pytest, godot_cases)
     also write case reports to harness-controlled paths, so verification
-    resolves requirement links against observed cases, never claims."""
+    resolves requirement links against observed cases, never claims. Rows
+    the ticket itself declares run during verification under the
+    ``ARCHFORGE_EXPLICIT_CHECK=1`` environment marker, so a language adapter
+    can fail closed when an explicitly required runner is unconfigured
+    while unmarked default rows keep the lenient empty-evidence behavior."""
     tach = BIN / ("tach.exe" if os.name == "nt" else "tach")
     ruff = BIN / ("ruff.exe" if os.name == "nt" else "ruff")
     if cases is None:
@@ -684,13 +688,21 @@ def verify(contract, attempt, receipt):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / "pytest.xml"
             commands = check_commands(report)
+            # A row the ticket declares is an assertion about the project,
+            # not a convention default: it runs marked, so a language
+            # adapter can fail closed when its runner is unconfigured —
+            # an explicitly required check must not ride the lenient
+            # empty-evidence path a default row takes.
+            explicit = set(task.ticket.checks)
             for name in task.checks:
                 if name in STRUCTURAL_CHECKS:
                     continue
                 if name not in commands:
                     problems.append(f"Unknown contract check: {name}")
                     continue
-                result = run(*commands[name], cwd=attempt, check=False)
+                result = run(*commands[name], cwd=attempt, check=False,
+                             env=({**os.environ, "ARCHFORGE_EXPLICIT_CHECK": "1"}
+                                  if name in explicit else None))
                 checks[name] = {"exit": result.returncode,
                                 "output": (result.stdout + result.stderr)[-3000:]}
                 # Exit 5 is pytest's empty suite: the row had nothing to

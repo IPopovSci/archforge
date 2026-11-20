@@ -1,7 +1,13 @@
 """Enforce GDScript module boundaries the way Tach enforces Python imports.
 
 Cross-file coupling in GDScript happens through global ``class_name``
-references and ``preload``/``load``/``extends`` of ``res://`` scripts. This
+references and ``preload``/``load``/``extends`` of ``res://`` scripts. Script
+import extraction matches Godot's own string semantics: preload/load/extends
+paths are read in both quote styles, backslash escapes inside the quoted path
+resolve the way a GDScript string literal does, extraction runs on
+comment-free source so a preload mentioned only in a comment is never an
+import, and a relative path resolves against the importing script's own
+directory exactly like Godot's ``preload``. This
 checker maps ``.gd`` files onto modules declared in a tach-shaped policy
 (``[[modules]]`` with ``path`` and ``depends_on``) and rejects undeclared
 cross-module references with exit code 1, mirroring ``tach check``.
@@ -18,6 +24,7 @@ outside comments is treated as a dependency, so the gate can never miss a
 real reference at the cost of occasional false edges from string literals.
 """
 import argparse
+import posixpath
 import re
 import sys
 import tomllib
@@ -25,18 +32,56 @@ from pathlib import Path
 
 CLASS_NAME = re.compile(r"^\s*class_name\s+([^\W\d]\w*)", re.MULTILINE)
 IDENTIFIER = re.compile(r"[^\W\d]\w*")
-# Both quote styles are extracted for preload/load and extends: GDScript
-# allows single-quoted strings, so an undeclared cross-module dependency
-# must not hide behind them. `.gd` stays case-sensitive (Godot style is
+# Both quote styles are extracted for preload/load and extends, with
+# backslash escapes allowed inside the quoted path — a GDScript string
+# like 'captain\'s_log.gd' names a real file — and extraction runs on
+# comment-free source, so a preload mentioned only in a comment is
+# speech about a dependency, never the dependency itself. Relative
+# paths resolve against the importing script's own directory exactly
+# like Godot's preload. `.gd` stays case-sensitive (Godot style is
 # lowercase).
 SCRIPT_URL = re.compile(
-    r"""(?:preload|load)\s*\(\s*(?:"([^"]+\.gd)"|'([^']+\.gd)')|^\s*extends\s+(?:"([^"]+\.gd)"|'([^']+\.gd)')""",
+    r"""(?:preload|load)\s*\(\s*(?:"((?:[^"\\]|\\.)+\.gd)"|'((?:[^'\\]|\\.)+\.gd)')|^\s*extends\s+(?:"((?:[^"\\]|\\.)+\.gd)"|'((?:[^'\\]|\\.)+\.gd)')""",
     re.MULTILINE)
 COMMENT_LINE = re.compile(r"^\s*#", re.MULTILINE)
 AUTOLOAD_SECTION = re.compile(r"^\[autoload\]\s*$([\s\S]*?)(?=^\[|\Z)", re.MULTILINE)
 AUTOLOAD_ROW = re.compile(r"""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"(\*?)(res://[^"]+)\"""",
                          re.MULTILINE)
 ABSOLUTE_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"']*)["']""")
+
+
+def _unescape_path(text):
+    """Resolve the quote and backslash escapes a quoted GDScript
+    path can carry; every other escape stays literal, and none of
+    those can form a res:// or relative script path."""
+    return re.sub(r"\\(['\"\\])", r"\1", text)
+
+
+def _strip_comments(source):
+    """Source with every comment removed: a '#' outside a string
+    literal starts a comment, so a preload mentioned only in a
+    comment is speech about a dependency, never the dependency
+    itself."""
+    stripped = []
+    for line in source.splitlines():
+        quote = None
+        escaped = False
+        for i, ch in enumerate(line):
+            if quote:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+            elif ch in "\"'":
+                quote = ch
+            elif ch == "#":
+                stripped.append(line[:i])
+                break
+        else:
+            stripped.append(line)
+    return "\n".join(stripped)
 
 
 def scan(root):
@@ -46,11 +91,24 @@ def scan(root):
     for path in sorted(root.rglob("*.gd")):
         source = path.read_text(encoding="utf-8", errors="replace")
         rel = path.relative_to(root).as_posix()
-        urls = [a or b or c or d for a, b, c, d in SCRIPT_URL.findall(source)]
+        folder = posixpath.dirname(rel)
+        imports = []
+        for url in (_unescape_path(a or b or c or d)
+                    for a, b, c, d in SCRIPT_URL.findall(_strip_comments(source))):
+            if url.startswith("res://"):
+                imports.append(url.removeprefix("res://"))
+            elif posixpath.isabs(url) or re.match(r"[A-Za-z]:", url):
+                # Absolute paths are the hygiene row's own failure;
+                # keep them unmodified so its report names the offender.
+                imports.append(url)
+            else:
+                # A bare or ../ path resolves against the importing
+                # script's directory, exactly like Godot's preload.
+                imports.append(posixpath.normpath(posixpath.join(folder, url)))
         files[rel] = {
             "classes": CLASS_NAME.findall(source),
             "references": set(IDENTIFIER.findall(COMMENT_LINE.sub("", source))),
-            "script_imports": [u.removeprefix("res://") for u in urls],
+            "script_imports": imports,
         }
     return files
 

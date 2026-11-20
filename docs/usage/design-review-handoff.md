@@ -48,13 +48,16 @@
 > five-round language-adapter story now reads: rounds 1–3 repaired through
 > FIX-001/002/003, the internal fourth audit pass repaired through FIX-004,
 > and the recovered external round-4 findings plus their round-5
-> re-confirmation repaired through FIX-005. The round-5 report's three
-> findings in FIX-004's own new changes — a Python-only bounded edit
-> passing with pytest exit 5, an explicitly requested `godot_cases` check
-> passing without a runner, and single-quoted import extraction still
-> producing incorrect boundary verdicts — remain open for FIX-004's own
-> repair round; they are not fixed here. Remaining work: ORCH-1, that
-> FIX-004 repair round, and one
+> re-confirmation repaired through FIX-005, closing all six round-4
+> findings at `f4dee3c`. The round-5 report's three findings in FIX-004's
+> own new changes — a Python-only bounded edit passing with pytest exit 5,
+> an explicitly requested `godot_cases` check passing without a runner, and
+> single-quoted import extraction still producing incorrect boundary
+> verdicts — were repaired through FIX-LANGUAGE-ADAPTER-006, a fresh
+> contract because the compiler refuses a ticket whose acceptance file
+> already exists (FIX-004's `tests/test_fix_language_adapter_004.py` is
+> taken), so the FIX-004 repair round is done. Remaining work: ORCH-1 and
+> one
 > nonblocking maintenance risk from the final review: the
 > fixture's source check (`_expected_outcome` in `scripts/live_fixture.py`)
 > matches the stored expected sequence as text within the case body, so a

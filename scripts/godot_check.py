@@ -281,6 +281,11 @@ def cases(project, policy="godot.toml", report=None):
     loaded = tomllib.loads(policy_path.read_text(encoding="utf-8"))
     cases_table = loaded.get("cases")
     if cases_table is None or cases_table == {}:
+        if os.environ.get("ARCHFORGE_EXPLICIT_CHECK"):
+            print("[FAIL] this contract explicitly requires the native case "
+                  "row, but the policy declares no [cases] runner; configure "
+                  "the runner or drop the check from the ticket")
+            return 1
         # Empty evidence state, like gdlint's no-covered-files OK: a project
         # carrying the convention for boundaries/lint without a native case
         # runner yet fails nothing — the evidence row rides only when a

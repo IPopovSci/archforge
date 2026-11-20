@@ -193,11 +193,15 @@ def _edit_file(task, prompt, worktree, relative):
             record["checks"][name] = {"exit": outcome.returncode,
                                       "output": (outcome.stdout+outcome.stderr)[-2000:]}
         record["changed"] = h.diff_paths(base,cwd)
-        # Same empty-suite invariant as verify(): exit 5 is pytest's empty
-        # suite — the row had nothing to judge, so the record still shows
-        # exit 5 but only the pass decision changes here.
+        # Exit 5 is pytest's empty suite. verify() tolerates it because
+        # receipt links still demand the acceptance file's own evidence;
+        # this bounded path has no links to lean on, so the tolerance
+        # narrows to the case it exists for: an edit pytest never judges
+        # — a non-Python file in a mixed project. A Python edit an empty
+        # suite did not run is unverified and fails like any other row.
         if record["changed"] != [relative] or any(
-                c["exit"] and not (name == "pytest" and c["exit"] == 5)
+                c["exit"] and not (name == "pytest" and c["exit"] == 5
+                                   and not relative.endswith(".py"))
                 for name, c in record["checks"].items()):
             raise ValueError("Verification failed; see edit.json")
         record["passed"] = True

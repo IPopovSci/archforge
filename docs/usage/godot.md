@@ -80,7 +80,13 @@ rejects duplicates project-wide.
 Cross-file coupling in GDScript happens through global `class_name`
 references (the one-shot code contains no `preload` at all), plus
 `preload`/`load`/`extends` of `res://` scripts. All three are extracted in
-both single- and double-quoted forms (GDScript allows either); identifier
+both single- and double-quoted forms (GDScript allows either), and the
+quoted paths survive backslash escapes in either quote style — a GDScript
+string like `'captain\'s_log.gd'` names a real file, so the dependency
+stays visible. Extraction runs on comment-free source: an import mentioned
+only in a comment is speech about a dependency rather than the dependency
+itself, and relative paths resolve against the importing script's own
+directory exactly like Godot's `preload`. Identifier
 references over-approximate by design — any mention of another
 module's `class_name` outside comments counts as a dependency, so the gate
 cannot miss a real reference at the cost of occasional false edges from string
@@ -221,7 +227,12 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   (`{"cases": [{"id": ..., "status": "passed|failed|skipped"}]}`), and exits
   nonzero when the runner fails, a case fails, or the report is missing or
   malformed; an unrelated skipped case is counted, never failed, while a
-  skipped case the receipt depends on still fails the link. An absent or
+  skipped case the receipt depends on still fails the link. A check the
+  ticket itself declares runs marked during verification: the native case
+  row then fails closed when the policy declares no `[cases]` runner —
+  configure the runner or drop the check from the ticket — while the
+  unmarked default row keeps its lenient behavior and rides only when the
+  convention can run. An absent or
   empty `[cases]` table records no declared runner instead of failing every
   contract — the evidence row rides only when a runner exists — while a
   `[cases]` value that is not a table still fails closed. Verification
