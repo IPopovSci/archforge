@@ -685,7 +685,13 @@ def verify(contract, attempt, receipt):
                 result = run(*commands[name], cwd=attempt, check=False)
                 checks[name] = {"exit": result.returncode,
                                 "output": (result.stdout + result.stderr)[-3000:]}
-                if result.returncode:
+                # Exit 5 is pytest's empty suite: the row had nothing to
+                # judge (a mixed project with no Python test files), so it
+                # is recorded, never failed. Requirement links still demand
+                # the acceptance file's own evidence, so a Python
+                # acceptance file that collects no test cannot slip through.
+                if result.returncode and not (name == "pytest"
+                                              and result.returncode == 5):
                     problems.append(f"{name} failed")
             if report.exists():
                 for case in ElementTree.parse(report).iter("testcase"):

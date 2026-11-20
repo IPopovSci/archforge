@@ -193,7 +193,12 @@ def _edit_file(task, prompt, worktree, relative):
             record["checks"][name] = {"exit": outcome.returncode,
                                       "output": (outcome.stdout+outcome.stderr)[-2000:]}
         record["changed"] = h.diff_paths(base,cwd)
-        if record["changed"] != [relative] or any(c["exit"] for c in record["checks"].values()):
+        # Same empty-suite invariant as verify(): exit 5 is pytest's empty
+        # suite — the row had nothing to judge, so the record still shows
+        # exit 5 but only the pass decision changes here.
+        if record["changed"] != [relative] or any(
+                c["exit"] and not (name == "pytest" and c["exit"] == 5)
+                for name, c in record["checks"].items()):
             raise ValueError("Verification failed; see edit.json")
         record["passed"] = True
         return record

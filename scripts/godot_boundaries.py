@@ -23,8 +23,13 @@ from pathlib import Path
 
 CLASS_NAME = re.compile(r"^\s*class_name\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-SCRIPT_URL = re.compile(r"""(?:preload|load)\s*\(\s*"([^"]+\.gd)"|^\s*extends\s+"([^"]+\.gd)\"""",
-                        re.MULTILINE)
+# Both quote styles are extracted for preload/load and extends: GDScript
+# allows single-quoted strings, so an undeclared cross-module dependency
+# must not hide behind them. `.gd` stays case-sensitive (Godot style is
+# lowercase).
+SCRIPT_URL = re.compile(
+    r"""(?:preload|load)\s*\(\s*(?:"([^"]+\.gd)"|'([^']+\.gd)')|^\s*extends\s+(?:"([^"]+\.gd)"|'([^']+\.gd)')""",
+    re.MULTILINE)
 COMMENT_LINE = re.compile(r"^\s*#", re.MULTILINE)
 AUTOLOAD_SECTION = re.compile(r"^\[autoload\]\s*$([\s\S]*?)(?=^\[|\Z)", re.MULTILINE)
 AUTOLOAD_ROW = re.compile(r"""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"(\*?)(res://[^"]+)\"""",
@@ -39,7 +44,7 @@ def scan(root):
     for path in sorted(root.rglob("*.gd")):
         source = path.read_text(encoding="utf-8", errors="replace")
         rel = path.relative_to(root).as_posix()
-        urls = [a or b for a, b in SCRIPT_URL.findall(source)]
+        urls = [a or b or c or d for a, b, c, d in SCRIPT_URL.findall(source)]
         files[rel] = {
             "classes": CLASS_NAME.findall(source),
             "references": set(IDENTIFIER.findall(COMMENT_LINE.sub("", source))),

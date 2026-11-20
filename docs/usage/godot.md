@@ -74,8 +74,9 @@ matching the hygiene rows, which already skip the directory.
 
 Cross-file coupling in GDScript happens through global `class_name`
 references (the one-shot code contains no `preload` at all), plus
-`preload`/`load`/`extends` of `res://` scripts. All three are extracted;
-identifier references over-approximate by design — any mention of another
+`preload`/`load`/`extends` of `res://` scripts. All three are extracted in
+both single- and double-quoted forms (GDScript allows either); identifier
+references over-approximate by design — any mention of another
 module's `class_name` outside comments counts as a dependency, so the gate
 cannot miss a real reference at the cost of occasional false edges from string
 literals.
@@ -202,13 +203,19 @@ new dependency, and keeps the same ticket, receipt and review schemas.
   (`{"cases": [{"id": ..., "status": "passed|failed|skipped"}]}`), and exits
   nonzero when the runner fails, a case fails, or the report is missing or
   malformed; an unrelated skipped case is counted, never failed, while a
-  skipped case the receipt depends on still fails the link. Verification
+  skipped case the receipt depends on still fails the link. An absent or
+  empty `[cases]` table records no declared runner instead of failing every
+  contract — the evidence row rides only when a runner exists — while a
+  `[cases]` value that is not a table still fails closed. Verification
   validates that report as a whole before admitting any observation — a
   report the adapter rejects can neither satisfy a link nor establish a
   defect — and then binds requirement links to the evidence producer of the
   acceptance file: a native case report cannot satisfy a Python acceptance
-  case, and pytest cannot satisfy a native one. The row rides the
-  `godot.toml` convention by default, alongside `gdlint`.
+  case, and pytest cannot satisfy a native one. An empty Python suite
+  (pytest exit 5, a mixed project with no Python test files) is recorded
+  without failing a contract whose evidence comes from the other world —
+  requirement links still demand the acceptance file's own producer. The row
+  rides the `godot.toml` convention by default, alongside `gdlint`.
 - **Compatibility.** Default checks compose by convention: a Tach policy
   brings the Python rows (unchanged for every existing repository), a
   `godot.toml` brings the Godot rows, and a project carrying both runs both

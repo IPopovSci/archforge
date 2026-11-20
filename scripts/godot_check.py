@@ -182,7 +182,13 @@ def _surface_blocks(source):
         kind = ("class" if GD_CLASS.match(stripped)
                 else "func" if GD_FUNC.match(stripped) else "other")
         if kind == "class":
-            scopes.append((indent, kind, GD_CLASS_NAME.search(stripped).group(1)))
+            named = GD_CLASS_NAME.search(stripped)
+            if named is None:
+                # A parse seam refuses cleanly on a shape it did not expect
+                # (a class scope this parser cannot name) instead of raising
+                # a bare AttributeError.
+                raise ValueError(f"a class declaration needs a name: {stripped!r}")
+            scopes.append((indent, kind, named.group(1)))
         elif kind == "func":
             scopes.append((indent, kind, None))
     if block:
@@ -229,7 +235,19 @@ def cases(project, policy="godot.toml", report=None):
               "--report path")
         return 1
     loaded = tomllib.loads(policy_path.read_text(encoding="utf-8"))
-    declared = loaded.get("cases", {}).get("command")
+    cases_table = loaded.get("cases")
+    if cases_table is None or cases_table == {}:
+        # Empty evidence state, like gdlint's no-covered-files OK: a project
+        # carrying the convention for boundaries/lint without a native case
+        # runner yet fails nothing — the evidence row rides only when a
+        # runner exists.
+        print("[OK] no native case command declared; the native evidence "
+              "row rides only when a runner exists")
+        return 0
+    if not isinstance(cases_table, dict):
+        print("[FAIL] the policy's [cases] table must be a table")
+        return 1
+    declared = cases_table.get("command")
     if (not isinstance(declared, list) or not declared
             or not all(isinstance(part, str) for part in declared)
             or not any("{report}" in part for part in declared)):
