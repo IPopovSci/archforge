@@ -9,11 +9,10 @@
     "extend_behavior"
   ],
   "requirements": {
-    "REQ-DAG-A": "A plan file lists ticket identifiers with explicit depends_on references and the compiler rejects unknown or cyclic references.",
-    "REQ-DAG-B": "Compilation of a dependent ticket records which planned tickets already completed."
+    "REQ-DAG-A": "The shared validator accepts singleton, hand-authored and document-derived plans. Reject duplicate IDs, invalid parents, missing or cyclic dependencies, and unresolved references, including cross-group prerequisites. A group selection confers no authority to execute an external prerequisite.",
+    "REQ-DAG-B": "A pinned plan binds ticket and requirement IDs, membership, inherited constraints, prerequisite edges and review evidence. Compilation records the consumed outputs, relevant checks and acceptance revision for each prerequisite. Readiness on a later target head requires current proof of the consumed behavior. Reuse evidence when all proof inputs are demonstrably unchanged. Otherwise rerun the relevant checks or require fresh acceptance. A reverted prerequisite blocks its dependent even when the accepted commit is an ancestor."
   },
   "unknowns": [
-    "Plan file format and storage location",
-    "Whether execution ordering is enforced by the compiler or the launchers"
+    "Select the serialized plan and evidence formats and storage location together with ORCH-1 and DOC-INTAKE-1. The compiler validates structure and frozen references. The execution driver checks readiness against the current target."
   ]
 }
