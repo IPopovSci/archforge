@@ -59,6 +59,8 @@ The shared verifier checks engineer provenance for every source-changing FULL ca
 
 ## Context, models and spend
 
+Proposals for the native adapter, including progress-based compaction and a Flash user chat, are recorded in the [context and model follow-ups](orchestration-followups.md).
+
 | Recipient | Mandatory material | Retrieve on demand |
 |---|---|---|
 | Scope conversation | Goal, scope ID, selected ticket IDs, unresolved decisions, status and remaining budget | One child's receipt, failure or source reference |
