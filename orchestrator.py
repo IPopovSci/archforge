@@ -53,6 +53,16 @@ def _lease():
         return 2.0
 
 
+def _overlaps(new, held):
+    """Two granted paths overlap when they are equal or one claims the
+    subtree rooted at the other, so a directory reservation fences every
+    path beneath it."""
+    new = new.replace("\\", "/").rstrip("/")
+    held = held.replace("\\", "/").rstrip("/")
+    return (new == held or new.startswith(held + "/")
+            or held.startswith(new + "/"))
+
+
 class FakeAdapter:
     """Deterministic worker seam: records each launch keyed by the driver's
     dispatch identity so recovery can look the job up, and never invokes a
@@ -109,8 +119,16 @@ class Driver:
 
     def __init__(self, root=None):
         self.root = Path(root or h.git("rev-parse", "--show-toplevel")).resolve()
+        # The store belongs to the repository, not to one checkout: every
+        # linked worktree shares the common git directory, so scopes started
+        # from different worktrees of one repository serialize against the
+        # same reservations and budget.
+        common = Path(h.git("rev-parse", "--path-format=absolute",
+                            "--git-common-dir")).resolve()
+        self.repo = (common.parent if common.name == ".git" else common).resolve()
         override = os.environ.get("ARCHFORGE_ORCH_DIR")
-        self.orch = Path(override).resolve() if override else self.root / ".harness" / "orch"
+        self.orch = (Path(override).resolve() if override
+                     else self.repo / ".harness" / "orch")
         self.orch.mkdir(parents=True, exist_ok=True)
         self.db = self.orch / "store.db"
         self._init_db()
@@ -265,7 +283,7 @@ class Driver:
         scope_id = scope_id or f"scope-{uuid.uuid4().hex[:8]}"
         if Path(scope_id).is_absolute() or "/" in scope_id:
             raise ValueError(f"Invalid scope id: {scope_id}")
-        grant = {"version": 1, "repository": str(self.root),
+        grant = {"version": 1, "repository": str(self.repo),
                  "target_ref": target_ref,
                  "ticket": {"id": parsed.id, "digest": h.ticket_digest(parsed),
                             "path": str(ticket_path)},
@@ -275,15 +293,18 @@ class Driver:
             if tx.execute("SELECT 1 FROM scopes WHERE scope_id=?",
                            (scope_id,)).fetchone():
                 raise ValueError(f"Scope id already exists: {scope_id}")
+            held = list(tx.execute(
+                "SELECT r.path, r.scope_id FROM reservations r JOIN scopes s"
+                " ON s.scope_id=r.scope_id WHERE s.state IN (?,?)"
+                " AND r.scope_id<>?",
+                (*ACTIVE_STATES, scope_id)))
             for path in paths:
-                clash = tx.execute(
-                    "SELECT r.scope_id FROM reservations r JOIN scopes s ON"
-                    " s.scope_id=r.scope_id WHERE r.path=? AND s.state IN (?,?)"
-                    " AND r.scope_id<>?",
-                    (path, *ACTIVE_STATES, scope_id)).fetchone()
-                if clash:
+                clash = next((row for row in held
+                              if _overlaps(path, row["path"])), None)
+                if clash is not None:
                     raise ValueError(f"Path reserved by active scope "
-                                     f"{clash['scope_id']}: {path}")
+                                     f"{clash['scope_id']}: {path} (overlaps "
+                                     f"{clash['path']})")
             base = h.clean_revision()
             tx.execute("INSERT INTO scopes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (scope_id, parsed.id, str(ticket_path),
@@ -305,12 +326,19 @@ class Driver:
         packet = self._packet(scope, assignment, ticket)
         canonical = _canon(packet)
         reservation = len(canonical) + OUT_ALLOWANCE + FOLLOWUP_ALLOWANCE
-        charged = conn.execute("SELECT COALESCE(SUM(charged_tokens),0) AS total"
-                               " FROM assignments WHERE scope_id=?",
-                               (scope["scope_id"],)).fetchone()["total"]
-        if charged + reservation > scope["cap_tokens"]:
-            raise ValueError(f"Cap exhausted: need {charged + reservation}, cap "
-                             f"{scope['cap_tokens']}; amend through a new grant")
+        # Admission counts every committed token: real launches already
+        # charged, plus the reservations still held by uncertain launches.
+        # A failed attempt has charged its reservation, so repeated repairs
+        # cannot free room for another attempt against the same cap.
+        committed = conn.execute(
+            "SELECT COALESCE(SUM(charged_tokens),0) + COALESCE(SUM(CASE"
+            " WHEN charged_tokens=0 THEN reservation_tokens ELSE 0 END),0)"
+            " AS total FROM assignments WHERE scope_id=?",
+            (scope["scope_id"],)).fetchone()["total"]
+        if committed + reservation > scope["cap_tokens"]:
+            raise ValueError(f"Cap exhausted: need {committed + reservation},"
+                             f" cap {scope['cap_tokens']}; amend through a new"
+                             " grant")
         key = uuid.uuid4().hex
         conn.execute("UPDATE assignments SET state='dispatched', dispatch_key=?,"
                      " reservation_tokens=?, packet_digest=? WHERE id=?",
@@ -375,6 +403,16 @@ class Driver:
                 if failures:
                     repair = row["repair_count"] + 1
                     reason = f"failed checks: {', '.join(failures)}"
+                    if not row["settled"] and not row["charged_tokens"]:
+                        # A failed launch is a real launch: its untrusted
+                        # usage stays charged at the conservative reservation,
+                        # exactly as an abandonment would settle it.
+                        tx.execute("UPDATE assignments SET charged_tokens=?,"
+                                   " usage_known=0, settled=1 WHERE id=?",
+                                   (row["reservation_tokens"], row["id"]))
+                        self._note(tx, scope_id, generation, "settled",
+                                   "failed launch charged its conservative"
+                                   " reservation once")
                     if repair > REPAIR_CEILING:
                         tx.execute("UPDATE assignments SET state='blocked',"
                                    " repair_count=? WHERE id=?",
@@ -485,6 +523,23 @@ class Driver:
                                                      ticket)
                 elif assignment["state"] in UNCERTAIN_STATES:
                     key = self._claim(tx, scope, assignment, claim)
+                    # A resume is an effect under the recorded grant: changed
+                    # terms block before any lookup, adoption or retry could
+                    # spend. The fresh-dispatch branch enforces the same rule.
+                    try:
+                        if h.ticket_digest(self._ticket(scope)) \
+                                != scope["ticket_digest"]:
+                            blocked = "Ticket digest changed; scope blocked"
+                        elif h.git("rev-parse", "HEAD") \
+                                != scope["base_revision"]:
+                            blocked = "Baseline revision moved; scope blocked"
+                    except ValueError as exc:
+                        blocked = str(exc)
+                    if blocked is not None:
+                        tx.execute("UPDATE assignments SET state='blocked'"
+                                   " WHERE id=?", (assignment["id"],))
+                        self._note(tx, scope_id, assignment["generation"],
+                                   "unresolved", blocked)
                     packet = None
                 else:
                     self._fenced_answer(tx, scope, assignment)

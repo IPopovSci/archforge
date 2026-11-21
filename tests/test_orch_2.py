@@ -26,10 +26,10 @@ def env_for(store, **extra):
     return env
 
 
-def orch(op, *args, env, expect=0):
-    result = subprocess.run([*CLI, op, *args], cwd=ROOT, capture_output=True,
-                            encoding="utf-8", errors="replace", env=env,
-                            timeout=180)
+def orch(op, *args, env, expect=0, cwd=None):
+    result = subprocess.run([*CLI, op, *args], cwd=cwd or ROOT,
+                            capture_output=True, encoding="utf-8",
+                            errors="replace", env=env, timeout=180)
     assert result.returncode == expect, (result.returncode, result.stdout,
                                          result.stderr)
     return json.loads(result.stdout)
@@ -45,7 +45,7 @@ def dies(op, *args, env, code=70):
 
 
 def start(env, *, scope=None, paths=PATHS, cap="50000", ticket=TICKET,
-          script="ok", actions=(), expect=0):
+          script="ok", actions=(), expect=0, cwd=None):
     args = ["--ticket", str(ticket), "--target-ref",
             "refs/archforge/integration-test", "--cap-tokens", cap]
     args += [f"--path={p}" for p in paths]
@@ -55,7 +55,7 @@ def start(env, *, scope=None, paths=PATHS, cap="50000", ticket=TICKET,
         args += ["--scope", scope]
     if script != "ok":
         args += ["--script", script]
-    return orch("start", *args, env=env, expect=expect)
+    return orch("start", *args, env=env, expect=expect, cwd=cwd)
 
 
 def transitions(status):
@@ -80,7 +80,12 @@ def test_uninterrupted_singleton_control(tmp_path):
     scope = started["scope"]["id"]
     grant = started["scope"]["grant"]
     assert started["scope"]["state"] == "running"
-    assert Path(grant["repository"]).resolve() == ROOT.resolve()
+    common = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute",
+                                  "--git-common-dir"], cwd=ROOT,
+                                 capture_output=True, text=True,
+                                 check=True).stdout.strip()).resolve()
+    repository = common.parent if common.name == ".git" else common
+    assert Path(grant["repository"]).resolve() == repository
     assert grant["target_ref"] == "refs/archforge/integration-test"
     assert grant["adapter"] == "fake" and grant["entry"] == "cli"
     assert grant["ticket"]["id"] == "ORCH-2"
@@ -310,3 +315,109 @@ def test_closure_requires_checks_and_fences_cancelled_results(tmp_path):
     assert "late answer fenced" in transitions(fenced)
     assert (midflight_store / "adapter-fake" / f"{key}.json").is_file()
     assert fenced["spend"]["reserved"] > fenced["spend"]["charged"]
+
+
+def test_failed_launches_charge_and_bound_the_budget(tmp_path):
+    # Measure one launch first, then grant a cap between one and two
+    # attempts' reservations, whatever the packet size drifts to.
+    measure_store = tmp_path / "measure"
+    measure_env = env_for(measure_store)
+    start(measure_env, scope="measure", script="check-fail")
+    orch("step", "measure", env=measure_env, expect=1)
+    reservation = orch("status", "measure",
+                       env=measure_env)["spend"]["reserved"]
+    assert reservation > 6
+    store = tmp_path / "escape"
+    env = env_for(store)
+    cap = str(reservation * 3 // 2)
+    start(env, scope="escape", cap=cap, script="check-fail")
+    first = orch("step", "escape", env=env, expect=1)
+    assert "failed checks: applied-paths" in first["reason"]
+    status = orch("status", "escape", env=env)
+    assert status["assignment"]["generation"] == 2
+    assert status["assignment"]["state"] == "ready"
+    assert 0 < status["spend"]["charged"] == status["spend"]["reserved"]
+    assert status["spend"]["unknown"] is True
+    assert "settled" in transitions(status)
+    assert len(records(store)) == 1
+    refused = orch("step", "escape", env=env, expect=1)
+    assert "Cap exhausted" in refused["reason"]
+    final = orch("status", "escape", env=env)
+    assert final["spend"]["charged"] == final["spend"]["reserved"]
+    assert len(records(store)) == 1
+    usage = json.loads(records(store)[0].read_text(
+        encoding="utf-8"))["usage"]
+    assert usage["input"] + usage["output"] < int(cap)
+
+
+def test_recovery_rechecks_grant_terms_before_any_effect(tmp_path):
+    store = tmp_path / "stale"
+    env = env_for(store)
+    ticket = ticket_copy(store, "stale.json")
+    start(env, scope="stale", ticket=ticket)
+    dies("step", "stale", env=env_for(store, ARCHFORGE_STEP_CRASH="intent"))
+    assert records(store) == []
+    amended = json.loads(ticket.read_text(encoding="utf-8"))
+    amended["intent"] = amended["intent"] + " Amended terms."
+    ticket.write_text(json.dumps(amended, indent=2), encoding="utf-8")
+    blocked = orch("step", "stale", env=env, expect=1)
+    assert "Ticket digest changed" in blocked["reason"]
+    status = orch("status", "stale", env=env)
+    assert status["assignment"]["state"] == "blocked"
+    assert not status["assignment"]["retry_spent"]
+    assert "unresolved" in transitions(status)
+    assert records(store) == []
+    abandoned = orch("abandon", "stale", env=env)
+    assert abandoned["assignment"]["charged_tokens"] \
+        == abandoned["assignment"]["reservation_tokens"]
+    assert abandoned["spend"]["unknown"] is True
+    assert records(store) == []
+
+
+def test_path_reservations_overlap_across_subtrees(tmp_path):
+    env = env_for(tmp_path / "overlap")
+    start(env, scope="tree", paths=["docs"])
+    refused = start(env, scope="under", paths=["docs/file.md"], expect=1)
+    assert "Path reserved by active scope tree" in refused["reason"]
+    assert "overlaps" in refused["reason"]
+    disjoint = start(env, scope="elsewhere", paths=["tests/test_orch_2.py"])
+    assert disjoint["scope"]["paths"] == ["tests/test_orch_2.py"]
+    orch("stop", "tree", env=env)
+    freed = start(env, scope="under", paths=["docs/file.md"])
+    assert freed["scope"]["paths"] == ["docs/file.md"]
+
+
+def test_store_is_shared_across_linked_worktrees(tmp_path):
+    # One throwaway repository with two linked worktrees: the default store
+    # must belong to the repository, so a reservation taken in one checkout
+    # fences the same path in the other.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("orchestrator.py", "harness.py"):
+        shutil.copyfile(ROOT / name, repo / name)
+    (repo / "tickets").mkdir()
+    shutil.copyfile(TICKET, repo / "tickets" / "ORCH-2.json")
+    (repo / ".gitignore").write_text(".harness/\n__pycache__/\n"
+                                     ".pytest_cache/\n", encoding="utf-8")
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                      check=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.name=probe", "-c", "user.email=probe@local", "commit",
+        "-q", "-m", "probe base")
+    other = tmp_path / "other"
+    git("worktree", "add", "--detach", str(other), "HEAD")
+    plain = {k: v for k, v in os.environ.items()
+             if k != "ARCHFORGE_ORCH_DIR"}
+    first = start(plain, scope="awt", paths=["docs/probe-overlap.md"],
+                  ticket=repo / "tickets" / "ORCH-2.json", cwd=repo)
+    assert first["ok"] is True
+    refused = start(plain, scope="bwt", paths=["docs/probe-overlap.md"],
+                    ticket=other / "tickets" / "ORCH-2.json", cwd=other,
+                    expect=1)
+    assert "Path reserved by active scope awt" in refused["reason"]
+    listing = orch("scopes", cwd=other, env=plain)
+    assert any(row["scope_id"] == "awt" for row in listing["scopes"])
+    assert (repo / ".harness" / "orch" / "store.db").is_file()
+    assert not (other / ".harness" / "orch").exists()
