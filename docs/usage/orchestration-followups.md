@@ -14,6 +14,8 @@ Consider compaction or a fresh scope conversation after a leaf closes or before 
 
 ## Try Flash in the operator's chat
 
+The [semantic properties design and synthetic pilot](prompt-design.md) examines how to compose the intake and reviewer prompts for this experiment.
+
 The operator would still open their ordinary OpenCode chat. Flash could clarify a request, find relevant tickets and draft the proposed scope. Before dispatch, show the requested outcome, revision, included and excluded work, constraints, allowed actions, cap and unresolved questions. Preserve the operator's original words alongside the draft. Archforge validates references and records approval against the exact terms. If the request has two plausible meanings, ask the operator or escalate that question with its source text.
 
 After design stabilization, replay a small set of representative requests through Flash and the existing chat model without launching workers. Include a late correction, an explicit exclusion, a shared prerequisite and a request to review features with repairs deferred. For the last case, the proposed actions must allow evidence collection and leave source edits unauthorized. Compare each draft with operator-reviewed expected intent, including omissions, invented requirements, lost corrections, unnecessary clarification, latency and total cost through approval. A schema-valid draft can still authorize the wrong work. Treat a silent scope expansion or lost constraint as a reason to keep Flash opt-in while the failure is investigated.
