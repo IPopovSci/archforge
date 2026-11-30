@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,8 +36,8 @@ def orch(op, *args, env, expect=0, cwd=None):
     return json.loads(result.stdout)
 
 
-def dies(op, *args, env, code=70):
-    result = subprocess.run([*CLI, op, *args], cwd=ROOT, capture_output=True,
+def dies(op, *args, env, code=70, cwd=None):
+    result = subprocess.run([*CLI, op, *args], cwd=cwd or ROOT, capture_output=True,
                             encoding="utf-8", errors="replace", env=env,
                             timeout=180)
     assert result.returncode == code, (result.returncode, result.stdout,
@@ -65,6 +66,28 @@ def transitions(status):
 def records(store):
     folder = Path(store) / "adapter-fake"
     return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+
+def stamps(store):
+    folder = Path(store) / "adapter-fake" / "executions"
+    return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+
+def stamp_usage(store):
+    total = 0
+    for stamp in stamps(store):
+        usage = json.loads(stamp.read_text(encoding="utf-8"))["usage"]
+        total += usage["input"] + usage["output"]
+    return total
+
+
+def wait_until(predicate, timeout=60.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def ticket_copy(store, name="ticket.json"):
@@ -96,7 +119,7 @@ def test_uninterrupted_singleton_control(tmp_path):
     assert done["assignment"]["state"] == "completed"
     assert done["assignment"]["usage_known"] is True
     assert 0 < done["spend"]["charged"] <= done["spend"]["reserved"]
-    assert transitions(done) == ["granted", "dispatch intent", "completed",
+    assert transitions(done) == ["granted", "dispatch intent", "launch", "completed",
                                  "scope closed"]
     assert len(records(tmp_path / "control")) == 1
     evidence = json.loads((Path(env["ARCHFORGE_ORCH_DIR"])
@@ -166,10 +189,10 @@ def test_dispatch_commits_intent_before_adapter_and_records_packet(tmp_path):
     start(env, scope="intent", script="crash")
     dies("step", "intent", env=env)
     status = orch("status", "intent", env=env)
-    assert status["assignment"]["state"] == "dispatched"
+    assert status["assignment"]["state"] == "launched"
     assert HEXKEY.match(status["assignment"]["dispatch_key"])
     assert status["assignment"]["reservation_tokens"] > 0
-    assert transitions(status) == ["granted", "dispatch intent"]
+    assert transitions(status) == ["granted", "dispatch intent", "launch"]
     packet = json.loads((store / "attempts" / "intent-1" / "packet.json")
                         .read_text(encoding="utf-8"))
     assert packet["ticket"]["id"] == "ORCH-2"
@@ -210,7 +233,8 @@ def test_recovery_claims_once_and_recovers_by_dispatch_key(tmp_path):
     assert all(process.returncode in (0, 1) for process in processes)
     recovered = orch("status", "crashed", env=env)
     assert recovered["assignment"]["state"] == "completed"
-    assert transitions(recovered).count("recovery claim") == 1
+    assert transitions(recovered).count("recovery claim") == 0
+    assert len(stamps(crashed_store)) == 1
     assert "recovered" in transitions(recovered)
     assert len(records(crashed_store)) == 1
     repeated = orch("step", "crashed", env=env, expect=1)
@@ -226,17 +250,43 @@ def test_recovery_claims_once_and_recovers_by_dispatch_key(tmp_path):
     assert status["assignment"]["state"] == "completed"
     assert transitions(status).count("retry") == 1
     assert len(records(preinvoke_store)) == 1
+    # An intent that never began is claimed once under contention: the
+    # lease stands the second stepper down while one bounded retry
+    # launches and completes the scope.
+    raced_store = tmp_path / "raced"
+    raced_env = env_for(raced_store, ARCHFORGE_CLAIM_LEASE="60")
+    start(raced_env, scope="raced")
+    dies("step", "raced", env=env_for(raced_store,
+                                      ARCHFORGE_STEP_CRASH="intent"))
+    steppers = [subprocess.Popen([*CLI, "step", "raced"], cwd=ROOT,
+                                 env=raced_env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+                for _ in range(2)]
+    for stepper in steppers:
+        stepper.communicate(timeout=180)
+    assert all(stepper.returncode in (0, 1) for stepper in steppers)
+    raced = orch("status", "raced", env=raced_env)
+    assert raced["assignment"]["state"] == "completed"
+    assert transitions(raced).count("recovery claim") == 1
+    assert transitions(raced).count("retry") == 1
+    assert len(records(raced_store)) == 1
+    assert len(stamps(raced_store)) == 1
     lost_store = tmp_path / "lost"
     lose_env = env_for(lost_store, ARCHFORGE_CLAIM_LEASE="0")
     start(lose_env, scope="lost", script="lose")
     dies("step", "lost", env=lose_env)
-    dies("step", "lost", env=lose_env)
-    blocked = orch("step", "lost", env=lose_env, expect=1)
-    assert "Unresolvable launch" in blocked["reason"]
+    # The lost launch really began, so no later step may invoke again:
+    # the refusal preserves adoption if the answer ever records.
+    refused = orch("step", "lost", env=lose_env, expect=1)
+    assert "Launch in flight" in refused["reason"]
     again = orch("step", "lost", env=lose_env, expect=1)
-    assert "blocked" in again["reason"]
+    assert "Launch in flight" in again["reason"]
     lost_status = orch("status", "lost", env=lose_env)
-    assert transitions(lost_status).count("retry") == 1
+    assert lost_status["assignment"]["state"] == "launched"
+    assert not lost_status["assignment"]["retry_spent"]
+    assert transitions(lost_status).count("retry") == 0
+    assert records(lost_store) == []
+    assert len(stamps(lost_store)) == 1
     abandoned = orch("abandon", "lost", env=lose_env)
     assert abandoned["assignment"]["state"] == "abandoned"
     assert abandoned["spend"]["unknown"] is True
@@ -310,7 +360,7 @@ def test_closure_requires_checks_and_fences_cancelled_results(tmp_path):
     late = orch("step", "midflight", env=midflight_env, expect=1)
     assert "Cancelled scope admits no new launches" in late["reason"]
     fenced = orch("status", "midflight", env=midflight_env)
-    assert fenced["assignment"]["state"] == "dispatched"
+    assert fenced["assignment"]["state"] == "launched"
     assert fenced["scope"]["state"] == "cancelled"
     assert "late answer fenced" in transitions(fenced)
     assert (midflight_store / "adapter-fake" / f"{key}.json").is_file()
@@ -348,6 +398,23 @@ def test_failed_launches_charge_and_bound_the_budget(tmp_path):
     usage = json.loads(records(store)[0].read_text(
         encoding="utf-8"))["usage"]
     assert usage["input"] + usage["output"] < int(cap)
+    # A permissive cap lets several failed generations accumulate: each
+    # failed launch settles exactly its own reservation, once, and the
+    # recorded executions never exceed the cap.
+    wide = tmp_path / "wide"
+    wide_env = env_for(wide)
+    start(wide_env, scope="wide", script="check-fail")
+    reasons = [orch("step", "wide", env=wide_env, expect=1)["reason"]
+               for _ in range(3)]
+    assert "failed checks: applied-paths" in reasons[0]
+    assert "failed checks: applied-paths" in reasons[1]
+    assert "Repair ceiling reached" in reasons[2]
+    wide_status = orch("status", "wide", env=wide_env)
+    assert wide_status["assignment"]["state"] == "blocked"
+    assert wide_status["spend"]["charged"] == wide_status["spend"]["reserved"]
+    assert wide_status["spend"]["unknown"] is True
+    assert len(stamps(wide)) == 3
+    assert stamp_usage(wide) <= wide_status["spend"]["cap"]
 
 
 def test_recovery_rechecks_grant_terms_before_any_effect(tmp_path):
@@ -421,3 +488,257 @@ def test_store_is_shared_across_linked_worktrees(tmp_path):
     assert any(row["scope_id"] == "awt" for row in listing["scopes"])
     assert (repo / ".harness" / "orch" / "store.db").is_file()
     assert not (other / ".harness" / "orch").exists()
+
+
+def test_one_launch_per_assignment_even_under_concurrent_steps(tmp_path):
+    # Hold a real launch mid-flight: the durable launch phase lets a
+    # second driver see the invocation has already begun, refuse to
+    # launch again, and leave the original to complete alone. Execution
+    # stamps count underlying launches regardless of key collisions.
+    store = tmp_path / "single"
+    env = env_for(store)
+    start(env, scope="single")
+    gate = store / "release.txt"
+    holder = subprocess.Popen(
+        [*CLI, "step", "single"], cwd=ROOT,
+        env=env_for(store, ARCHFORGE_HOLD_UNTIL=str(gate)),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert wait_until(lambda: orch("status", "single", env=env)[
+            "assignment"]["state"] == "launched")
+        assert len(stamps(store)) == 1
+        assert records(store) == []
+        refused = orch("step", "single", env=env, expect=1)
+        assert "Launch in flight" in refused["reason"]
+        assert len(stamps(store)) == 1
+    finally:
+        gate.write_text("go\n", encoding="utf-8")
+    out, err = holder.communicate(timeout=180)
+    assert holder.returncode == 0, (holder.returncode, out, err)
+    done = json.loads(out)
+    assert done["scope"]["state"] == "closed"
+    assert done["assignment"]["state"] == "completed"
+    assert len(records(store)) == 1
+    assert len(stamps(store)) == 1
+    assert stamp_usage(store) <= done["spend"]["cap"]
+    assert done["spend"]["charged"] == stamp_usage(store)
+    assert transitions(done) == ["granted", "dispatch intent", "launch",
+                                 "completed", "scope closed"]
+
+
+def test_stop_and_amendment_fence_the_retry_admission(tmp_path):
+    # A stop or a ticket amendment landing between the recovery lookup
+    # and the retry admission can never buy another launch: the launch
+    # commit re-reads the scope and the grant terms in one transaction.
+    store = tmp_path / "window"
+    env = env_for(store)
+    gate = store / "release.txt"
+    start(env, scope="window")
+    dies("step", "window", env=env_for(store, ARCHFORGE_STEP_CRASH="intent"))
+    stopper = subprocess.Popen(
+        [*CLI, "step", "window"], cwd=ROOT,
+        env=env_for(store, ARCHFORGE_HOLD_RECOVERY_UNTIL=str(gate)),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert wait_until(lambda: "recovery claim" in transitions(
+            orch("status", "window", env=env)))
+        orch("stop", "window", env=env)
+    finally:
+        gate.write_text("go\n", encoding="utf-8")
+    out, _ = stopper.communicate(timeout=180)
+    assert stopper.returncode == 1
+    refused = json.loads(out)
+    assert "Cancelled scope admits no new launches" in refused["reason"]
+    status = orch("status", "window", env=env)
+    assert "retry" not in transitions(status)
+    assert records(store) == []
+    assert stamps(store) == []
+
+    amend_store = tmp_path / "amend"
+    amend_env = env_for(amend_store)
+    gate = amend_store / "release.txt"
+    ticket = ticket_copy(amend_store, "window.json")
+    start(amend_env, scope="amend", ticket=ticket)
+    dies("step", "amend", env=env_for(amend_store,
+                                      ARCHFORGE_STEP_CRASH="intent"))
+    stepper = subprocess.Popen(
+        [*CLI, "step", "amend"], cwd=ROOT,
+        env=env_for(amend_store, ARCHFORGE_HOLD_RECOVERY_UNTIL=str(gate)),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert wait_until(lambda: "recovery claim" in transitions(
+            orch("status", "amend", env=amend_env)))
+        amended = json.loads(ticket.read_text(encoding="utf-8"))
+        amended["intent"] = amended["intent"] + " Amended terms."
+        ticket.write_text(json.dumps(amended, indent=2), encoding="utf-8")
+    finally:
+        gate.write_text("go\n", encoding="utf-8")
+    out, _ = stepper.communicate(timeout=180)
+    assert stepper.returncode == 1
+    blocked = json.loads(out)
+    assert "Ticket digest changed" in blocked["reason"]
+    status = orch("status", "amend", env=amend_env)
+    assert status["assignment"]["state"] == "blocked"
+    assert "retry" not in transitions(status)
+    assert records(amend_store) == []
+    assert stamps(amend_store) == []
+    abandoned = orch("abandon", "amend", env=amend_env)
+    assert abandoned["assignment"]["charged_tokens"] == \
+        abandoned["assignment"]["reservation_tokens"]
+
+
+def test_equivalent_paths_share_one_identity(tmp_path):
+    # One repository-relative identity per granted path: dot segments,
+    # separator spellings, the repository root and (where the filesystem
+    # folds case) letter case cannot split one reservation in two.
+    env = env_for(tmp_path / "dots")
+    start(env, scope="tree", paths=["docs"])
+    refused = start(env, scope="alias", paths=["./docs/file.md"], expect=1)
+    assert "Path reserved by active scope tree" in refused["reason"]
+    assert "overlaps" in refused["reason"]
+    refused = start(env, scope="alias2", paths=["docs/./file.md"], expect=1)
+    assert "overlaps" in refused["reason"]
+    refused = start(env, scope="alias3", paths=["docs\\file.md"], expect=1)
+    assert "overlaps" in refused["reason"]
+    disjoint = start(env, scope="elsewhere", paths=["tests/test_orch_2.py"])
+    assert disjoint["scope"]["paths"] == ["tests/test_orch_2.py"]
+    root_env = env_for(tmp_path / "root")
+    rooty = start(root_env, scope="rooty", paths=["."])
+    assert rooty["scope"]["paths"] == ["."]
+    refused = start(root_env, scope="readme", paths=["readme.txt"],
+                    expect=1)
+    assert "Path reserved by active scope rooty" in refused["reason"]
+    reverse_env = env_for(tmp_path / "reverse")
+    start(reverse_env, scope="readme", paths=["readme.txt"])
+    refused = start(reverse_env, scope="rooty", paths=["."], expect=1)
+    assert "Path reserved by active scope readme" in refused["reason"]
+    if os.path.normcase("A") != "A":
+        case_env = env_for(tmp_path / "case")
+        start(case_env, scope="cs", paths=["src"])
+        refused = start(case_env, scope="cased", paths=["Src/file.py"],
+                        expect=1)
+        assert "overlaps" in refused["reason"]
+
+
+def test_baseline_drift_refuses_without_poisoning(tmp_path):
+    # The baseline term binds the granted revision, not the caller's
+    # checkout: an ineligible caller commits nothing, so the scope stays
+    # resumable from any checkout still at that revision.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("orchestrator.py", "harness.py"):
+        shutil.copyfile(ROOT / name, repo / name)
+    (repo / "tickets").mkdir()
+    shutil.copyfile(TICKET, repo / "tickets" / "ORCH-2.json")
+    (repo / ".gitignore").write_text(".harness/\n__pycache__/\n"
+                                     ".pytest_cache/\n", encoding="utf-8")
+
+    def git(*args, cwd=None):
+        subprocess.run(["git", "-C", str(cwd or repo), *args],
+                       capture_output=True, check=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.name=probe", "-c", "user.email=probe@local", "commit",
+        "-q", "-m", "probe base")
+    other = tmp_path / "other"
+    git("worktree", "add", "--detach", str(other), "HEAD")
+    plain = {k: v for k, v in os.environ.items()
+             if k != "ARCHFORGE_ORCH_DIR"}
+    store = repo / ".harness" / "orch"
+    ticket = repo / "tickets" / "ORCH-2.json"
+    try:
+        # A checkout still at the granted baseline shares the scope's
+        # exact tree, so it remains an eligible operator.
+        start(plain, scope="inv", paths=["docs/inverse-probe.md"],
+              cwd=repo, ticket=ticket)
+        (repo / "moved.txt").write_text("A moved\n", encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=probe", "-c", "user.email=probe@local",
+            "commit", "-q", "-m", "advance A")
+        done = orch("step", "inv", cwd=other, env=plain)
+        assert done["scope"]["state"] == "closed"
+        # An advanced checkout is refused without poisoning the shared
+        # assignment; the scope's own checkout still completes it.
+        start(plain, scope="cross", paths=["docs/baseline-probe.md"],
+              cwd=repo, ticket=ticket)
+        dies("step", "cross",
+             env={**plain, "ARCHFORGE_STEP_CRASH": "intent"}, cwd=repo)
+        (other / "advanced.txt").write_text("B moved\n", encoding="utf-8")
+        git("add", "-A", cwd=other)
+        git("-c", "user.name=probe", "-c", "user.email=probe@local",
+            "commit", "-q", "-m", "advance B", cwd=other)
+        refused = orch("step", "cross", cwd=other, env=plain, expect=1)
+        assert "granted baseline" in refused["reason"]
+        status = orch("status", "cross", cwd=repo, env=plain)
+        assert status["assignment"]["state"] == "dispatched"
+        assert "unresolved" not in transitions(status)
+        assert len(records(store)) == 1 and len(stamps(store)) == 1
+        home = orch("step", "cross", cwd=repo, env=plain)
+        assert home["scope"]["state"] == "closed"
+        assert len(records(store)) == 2 and len(stamps(store)) == 2
+        # The fresh path refuses the same way and leaves the ready
+        # assignment untouched.
+        start(plain, scope="late", paths=["docs/late-probe.md"],
+              cwd=repo, ticket=ticket)
+        (repo / "again.txt").write_text("A moved again\n", encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=probe", "-c", "user.email=probe@local",
+            "commit", "-q", "-m", "advance A again")
+        refused = orch("step", "late", cwd=repo, env=plain, expect=1)
+        assert "granted baseline" in refused["reason"]
+        status = orch("status", "late", cwd=repo, env=plain)
+        assert status["assignment"]["state"] == "ready"
+        assert len(records(store)) == 2 and len(stamps(store)) == 2
+    finally:
+        git("worktree", "remove", "--force", str(other))
+
+
+def test_upgrade_detection_guards_overlapping_admissions(tmp_path):
+    # A pre-repair checkout store still holds real grants: admissions
+    # that could overlap them are refused until the operator reconciles,
+    # and the stranded scope is named rather than silent.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("orchestrator.py", "harness.py"):
+        shutil.copyfile(ROOT / name, repo / name)
+    (repo / "tickets").mkdir()
+    shutil.copyfile(TICKET, repo / "tickets" / "ORCH-2.json")
+    (repo / ".gitignore").write_text(".harness/\n__pycache__/\n"
+                                     ".pytest_cache/\n", encoding="utf-8")
+
+    def git(*args, cwd=None):
+        subprocess.run(["git", "-C", str(cwd or repo), *args],
+                       capture_output=True, check=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.name=probe", "-c", "user.email=probe@local", "commit",
+        "-q", "-m", "probe base")
+    other = tmp_path / "other"
+    git("worktree", "add", "--detach", str(other), "HEAD")
+    plain = {k: v for k, v in os.environ.items()
+             if k != "ARCHFORGE_ORCH_DIR"}
+    legacy = other / ".harness" / "orch"
+    old = {**plain, "ARCHFORGE_ORCH_DIR": str(legacy)}
+    path = "docs/legacy-probe.md"
+    try:
+        start(old, scope="legacy", paths=[path], cwd=other,
+              ticket=other / "tickets" / "ORCH-2.json")
+        dies("step", "legacy",
+             env={**old, "ARCHFORGE_STEP_CRASH": "intent"}, cwd=other)
+        refused = start(plain, scope="fresh", paths=[path], cwd=repo,
+                        ticket=repo / "tickets" / "ORCH-2.json", expect=1)
+        assert "Legacy orchestration store" in refused["reason"]
+        assert str(legacy) in refused["reason"]
+        miss = orch("status", "legacy", cwd=repo, env=plain, expect=1)
+        assert "Unknown scope: legacy" in miss["reason"]
+        assert str(legacy) in miss["reason"]
+        listing = orch("scopes", cwd=repo, env=plain)["scopes"]
+        assert all(row["scope_id"] != "legacy" for row in listing)
+        # Explicit reconciliation: settle the stranded scope through the
+        # override, after which the repository store admits the work.
+        orch("abandon", "legacy", cwd=other, env=old)
+        settled = start(plain, scope="settled", paths=[path], cwd=repo,
+                        ticket=repo / "tickets" / "ORCH-2.json")
+        assert settled["ok"] is True
+    finally:
+        git("worktree", "remove", "--force", str(other))

@@ -2,18 +2,33 @@
 ORCH-1 design (docs/usage/orchestration-design.md).
 
 One serial dispatcher over a small transactional store shared by every
-entry point. An operator grant starts a named scope for one approved
-ticket; ``step`` computes the next action deterministically and spends no
-model calls: the bundled fake adapter is the worker seam, and native
-adapter conformance is a later reviewed contract. The dispatch identity is
-persisted before the adapter is invoked, so a restart can reconcile an
-uncertain assignment exactly once, and an unresolvable launch blocks
-until the operator abandons it.
+entry point of a repository. An operator grant starts a named scope for
+one approved ticket; ``step`` computes the next action deterministically
+and spends no model calls: the bundled fake adapter is the worker seam,
+and native adapter conformance is a later reviewed contract.
+
+A dispatch commits in two phases so one assignment launches at most one
+worker. The intent phase persists the dispatch identity, packet digest
+and reservation before anything is invoked; the launch phase re-reads
+the scope, the grant terms and the claim in its own transaction and only
+then marks the invocation begun. Recovery of an intent-only row may
+retry the launch; recovery of a begun row only adopts a recorded answer
+or refuses, so a slow or interrupted worker is never invoked twice. A
+changed ticket voids the grant wherever the caller stands and blocks
+durably; a caller whose checkout is not at the granted baseline is
+merely ineligible, commits nothing and leaves the assignment resumable.
+Reservations compare one repository-relative path identity - dot
+segments, separator spellings and, where the filesystem folds case,
+letter case all collapse - and admissions pause while any linked
+checkout still holds active scopes in a pre-repair store, until the
+operator reconciles it.
 
 Deterministic fault injection for recovery tests: ARCHFORGE_STEP_CRASH
 =intent exits right after the dispatch intent commits;
-ARCHFORGE_CLAIM_LEASE overrides the recovery-claim lease in seconds.
-Neither variable affects ordinary runs."""
+ARCHFORGE_CLAIM_LEASE overrides the recovery-claim lease in seconds;
+ARCHFORGE_HOLD_UNTIL and ARCHFORGE_HOLD_RECOVERY_UNTIL name files that
+the fake adapter, once invoked, and the driver, before retry admission,
+wait to appear. None of these variables affects ordinary runs."""
 
 import argparse
 import hashlib
@@ -29,7 +44,7 @@ from pathlib import Path
 import harness as h
 
 ACTIVE_STATES = ("running", "paused")
-UNCERTAIN_STATES = ("dispatched", "reconciling")
+UNCERTAIN_STATES = ("dispatched", "launched", "reconciling")
 ABANDONABLE_STATES = (*UNCERTAIN_STATES, "blocked")
 DEFAULT_ACTIONS = ("step", "pause", "resume", "stop", "abandon")
 REPAIR_CEILING = 2
@@ -53,30 +68,54 @@ def _lease():
         return 2.0
 
 
+def _norm(path):
+    """One repository-relative identity for reservation checks:
+    separator spellings and dot segments collapse, and the filesystem
+    decides letter case. The repository root normalizes to the empty
+    identity, which fences every path."""
+    parts = [part for part in path.replace("\\", "/").split("/")
+             if part not in ("", ".")]
+    if ".." in parts:
+        raise ValueError(f"Expected repository-relative paths: {path}")
+    return os.path.normcase("/".join(parts)).replace("\\", "/")
+
+
 def _overlaps(new, held):
-    """Two granted paths overlap when they are equal or one claims the
-    subtree rooted at the other, so a directory reservation fences every
-    path beneath it."""
-    new = new.replace("\\", "/").rstrip("/")
-    held = held.replace("\\", "/").rstrip("/")
-    return (new == held or new.startswith(held + "/")
-            or held.startswith(new + "/"))
+    """Two granted paths overlap when one identity equals the other, one
+    claims the subtree rooted at the other, or either is the repository
+    root - so a directory or root reservation fences every path beneath
+    it, whatever spelling the grant used."""
+    new, held = _norm(new), _norm(held)
+    return (new == held or new == "" or held == ""
+            or new.startswith(held + "/") or held.startswith(new + "/"))
 
 
 class FakeAdapter:
     """Deterministic worker seam: records each launch keyed by the driver's
     dispatch identity so recovery can look the job up, and never invokes a
-    model. The packet's "script" field selects the behavior: "ok" records
-    and returns; "crash" records the launch then dies before the driver
-    can observe the outcome; "lose" dies without recording, so the launch
-    is unobservable and only abandonment can settle it; "check-fail"
-    records an answer whose applied paths leave the granted write set."""
+    model. Every invocation also writes one execution stamp - a file per
+    real launch, independent of the dispatch key - because two launches
+    of one key overwrite each other's record. The packet's "script" field
+    selects the behavior: "ok" records and returns; "crash" records the
+    launch then dies before the driver can observe the outcome; "lose"
+    dies without recording, so the launch is unobservable and only
+    abandonment can settle it; "check-fail" records an answer whose
+    applied paths leave the granted write set."""
 
     name = "fake"
 
     def __init__(self, folder):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "executions").mkdir(parents=True, exist_ok=True)
+
+    def _hold(self):
+        gate = os.environ.get("ARCHFORGE_HOLD_UNTIL")
+        if not gate:
+            return
+        deadline = time.time() + 60.0
+        while not Path(gate).exists() and time.time() < deadline:
+            time.sleep(0.05)
 
     def _answer(self, dispatch_key, packet):
         record = {
@@ -95,6 +134,12 @@ class FakeAdapter:
         return record
 
     def invoke(self, dispatch_key, packet):
+        stamp = self.folder / "executions" / f"exec-{uuid.uuid4().hex}.json"
+        stamp.write_text(json.dumps(
+            {"dispatch_key": dispatch_key, "script": packet.get("script"),
+             "usage": {"input": len(_canon(packet)), "output": 128}},
+            indent=2, sort_keys=True), encoding="utf-8")
+        self._hold()
         if packet.get("script") == "lose":
             os._exit(70)
         record = self._answer(dispatch_key, packet)
@@ -208,11 +253,69 @@ class Driver:
                      (scope_id, generation, transition, reason[:500], artifact,
                       time.time()))
 
+    def _legacy_stores(self):
+        """Checkout-rooted stores left by a pre-repair revision: any linked
+        checkout's own .harness/orch that is neither this store nor the
+        repository store may still hold scopes with admission
+        authority."""
+        found = []
+        for line in h.git("worktree", "list", "--porcelain").splitlines():
+            if not line.startswith("worktree "):
+                continue
+            candidate = (Path(line[len("worktree "):].strip())
+                         / ".harness" / "orch").resolve()
+            if candidate in (self.orch, self.repo / ".harness" / "orch"):
+                continue
+            if (candidate / "store.db").is_file():
+                found.append(candidate)
+        return found
+
+    def _legacy_ids(self, legacy):
+        conn = sqlite3.connect(legacy / "store.db", timeout=15.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            return {row[0] for row in conn.execute(
+                "SELECT scope_id FROM scopes")}
+        finally:
+            conn.close()
+
+    def _legacy_active(self, legacy):
+        """Active scopes a legacy store still holds: a scope in an active
+        state whose newest assignment has not terminated can still own
+        reservations, so it keeps admission authority until the operator
+        reconciles it."""
+        conn = sqlite3.connect(legacy / "store.db", timeout=15.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            rows = conn.execute(
+                "SELECT s.scope_id FROM scopes s JOIN assignments a"
+                " ON a.id=(SELECT id FROM assignments WHERE"
+                " scope_id=s.scope_id ORDER BY generation DESC LIMIT 1)"
+                " WHERE s.state IN (?,?) AND a.state NOT IN (?,?)",
+                (*ACTIVE_STATES, "completed", "abandoned")).fetchall()
+            return sorted(row[0] for row in rows)
+        finally:
+            conn.close()
+
+    def _legacy_hint(self, scope_id):
+        """Best-effort pointer to a stranded pre-repair scope; any scan
+        failure degrades to the plain unknown-scope refusal."""
+        try:
+            for legacy in self._legacy_stores():
+                if scope_id in self._legacy_ids(legacy):
+                    return (f"Unknown scope: {scope_id} (it lives in the"
+                            f" legacy checkout store {legacy}; set"
+                            f" ARCHFORGE_ORCH_DIR={legacy} to operate it)")
+        except Exception:
+            return None
+        return None
+
     def _scope(self, conn, scope_id):
         row = conn.execute("SELECT * FROM scopes WHERE scope_id=?",
                            (scope_id,)).fetchone()
         if row is None:
-            raise ValueError(f"Unknown scope: {scope_id}")
+            raise ValueError(self._legacy_hint(scope_id)
+                             or f"Unknown scope: {scope_id}")
         return row
 
     def _assignment(self, conn, scope_id):
@@ -226,6 +329,32 @@ class Driver:
     def _require_action(self, scope, action):
         if action not in json.loads(scope["actions"]):
             raise ValueError(f"Action not granted: {action}")
+
+    def _term_gate(self, conn, scope, assignment):
+        """Grant terms re-checked before any effect. A changed ticket
+        voids the grant itself, wherever the caller stands, so the
+        assignment blocks durably and abandonment settles it. A caller
+        whose checkout is not at the granted baseline is only ineligible:
+        the refusal commits nothing and the assignment stays resumable
+        from a checkout that does sit at the baseline."""
+        drift = None
+        try:
+            if h.ticket_digest(self._ticket(scope)) != scope["ticket_digest"]:
+                drift = "Ticket digest changed; scope blocked"
+        except ValueError as exc:
+            drift = str(exc)
+        if drift is not None:
+            conn.execute("UPDATE assignments SET state='blocked'"
+                         " WHERE id=?", (assignment["id"],))
+            self._note(conn, scope["scope_id"], assignment["generation"],
+                       "unresolved", drift)
+            return drift
+        if h.git("rev-parse", "HEAD") != scope["base_revision"]:
+            return ("Caller is not at the granted baseline"
+                    f" {scope['base_revision'][:12]}: step this scope"
+                    " from a checkout at the granted baseline or amend"
+                    " through a new grant")
+        return None
 
     def _ticket(self, scope):
         path = Path(scope["ticket_path"])
@@ -293,6 +422,21 @@ class Driver:
             if tx.execute("SELECT 1 FROM scopes WHERE scope_id=?",
                            (scope_id,)).fetchone():
                 raise ValueError(f"Scope id already exists: {scope_id}")
+            # A pre-repair checkout store still holds real grants: refuse
+            # admissions that could overlap them until the operator
+            # reconciles the legacy state explicitly.
+            stranded = [(store, self._legacy_active(store))
+                        for store in self._legacy_stores()]
+            stranded = [(store, ids) for store, ids in stranded if ids]
+            if stranded:
+                raise ValueError(
+                    "Legacy orchestration store still holds active scopes:"
+                    + "".join(f" {ids} at {store}"
+                              for store, ids in stranded)
+                    + ". Reconcile before granting new work: complete or"
+                    " abandon those scopes with ARCHFORGE_ORCH_DIR set to"
+                    " the legacy folder, then remove it; admissions that"
+                    " could overlap unresolved legacy work are refused.")
             held = list(tx.execute(
                 "SELECT r.path, r.scope_id FROM reservations r JOIN scopes s"
                 " ON s.scope_id=r.scope_id WHERE s.state IN (?,?)"
@@ -472,8 +616,10 @@ class Driver:
         return self.status(scope_id)
 
     def _claim(self, conn, scope, assignment, claim):
-        """Claim the recovery of an uncertain assignment once per lease: a
-        concurrent claimant stands down without launching anything."""
+        """Claim the recovery of an intent-committed assignment once per
+        lease: a concurrent claimant stands down without launching
+        anything. A begun launch is never claimed - its answer is adopted
+        or its launch is awaited."""
         if assignment["state"] == "reconciling" and assignment["claimant"] \
                 and assignment["claimant"] != claim \
                 and time.time() - (assignment["claimed_at"] or 0) < _lease():
@@ -487,9 +633,78 @@ class Driver:
                    "uncertain outcome reconciled by the recorded dispatch identity")
         return assignment["dispatch_key"]
 
+    def _commit_launch(self, scope_id, row_id, claim, retry):
+        """The launch commit: one transaction that re-reads the scope, the
+        assignment and the grant terms and only then marks the invocation
+        begun. A stop, an abandonment, a ticket amendment, a lost claim
+        or an ineligible caller in the admission window can never coexist
+        with an adapter invocation."""
+        failure = None
+        packet = None
+        with self._write() as tx:
+            scope = self._scope(tx, scope_id)
+            row = tx.execute("SELECT * FROM assignments WHERE id=?",
+                             (row_id,)).fetchone()
+            expected = "reconciling" if retry else "dispatched"
+            if scope["state"] != "running":
+                failure = (f"{scope['state'].capitalize()} scope admits no"
+                           " new launches")
+            elif row is None or row["state"] != expected:
+                failure = "Assignment changed before launch; no new launch"
+            elif retry and row["claimant"] != claim:
+                failure = "Recovery claim was lost before retry"
+            else:
+                failure = self._term_gate(tx, scope, row)
+            if failure is None and retry:
+                attempt = self.orch / "attempts" / f"{scope_id}-{row['generation']}"
+                try:
+                    packet = json.loads((attempt / "packet.json").read_text(
+                        encoding="utf-8"))
+                    if _digest(_canon(packet)) != row["packet_digest"]:
+                        raise OSError("packet digest mismatch")
+                except OSError:
+                    tx.execute("UPDATE assignments SET state='blocked'"
+                               " WHERE id=?", (row_id,))
+                    self._note(tx, scope_id, row["generation"], "unresolved",
+                               "original packet unavailable or altered;"
+                               " operator abandonment required")
+                    failure = ("Original packet unavailable or altered;"
+                               " operator abandonment required")
+                else:
+                    if row["retry_spent"]:
+                        tx.execute("UPDATE assignments SET state='blocked'"
+                                   " WHERE id=?", (row_id,))
+                        self._note(tx, scope_id, row["generation"],
+                                   "unresolved",
+                                   "unresolvable launch; repeated resume"
+                                   " cannot launch again; operator"
+                                   " abandonment required")
+                        failure = ("Unresolvable launch: repeated resume"
+                                   " cannot launch again; abandon the"
+                                   " assignment or wait for the operator")
+            if failure is None:
+                if retry:
+                    tx.execute("UPDATE assignments SET retry_spent=1,"
+                               " state='launched' WHERE id=?", (row_id,))
+                    self._note(tx, scope_id, row["generation"], "retry",
+                               "bounded retry admitted; launch begun under"
+                               " the recorded dispatch identity")
+                else:
+                    tx.execute("UPDATE assignments SET state='launched'"
+                               " WHERE id=?", (row_id,))
+                    self._note(tx, scope_id, row["generation"], "launch",
+                               "adapter invocation begun under the recorded"
+                               " dispatch identity")
+        if failure is not None:
+            raise ValueError(failure)
+        return packet
+
     def step(self, scope_id):
         claim = uuid.uuid4().hex
         blocked = None
+        key = None
+        packet = None
+        launched = False
         with self._write() as tx:
             scope = self._scope(tx, scope_id)
             assignment = self._assignment(tx, scope_id)
@@ -502,55 +717,37 @@ class Driver:
                            " launches")
             elif "step" not in json.loads(scope["actions"]):
                 blocked = "Action not granted: step"
-            else:
-                fresh = assignment["state"] == "ready"
-                if fresh:
-                    try:
-                        ticket = self._ticket(scope)
-                        if h.ticket_digest(ticket) != scope["ticket_digest"]:
-                            blocked = "Ticket digest changed; scope blocked"
-                        elif h.git("rev-parse", "HEAD") != scope["base_revision"]:
-                            blocked = "Baseline revision moved; scope blocked"
-                    except ValueError as exc:
-                        blocked = str(exc)
-                    if blocked is not None:
-                        tx.execute("UPDATE assignments SET state='blocked'"
-                                   " WHERE id=?", (assignment["id"],))
-                        self._note(tx, scope_id, assignment["generation"],
-                                   "unresolved", blocked)
-                    else:
-                        packet, key = self._dispatch(tx, scope, assignment,
-                                                     ticket)
-                elif assignment["state"] in UNCERTAIN_STATES:
+            elif assignment["state"] == "ready":
+                blocked = self._term_gate(tx, scope, assignment)
+                if blocked is None:
+                    packet, key = self._dispatch(tx, scope, assignment,
+                                                 self._ticket(scope))
+            elif assignment["state"] in ("dispatched", "reconciling"):
+                # The invoke never began under this key: an ineligible
+                # caller leaves no claim behind, recovery is claimed once
+                # per lease, and the launch commit may still retry.
+                blocked = self._term_gate(tx, scope, assignment)
+                if blocked is None:
                     key = self._claim(tx, scope, assignment, claim)
-                    # A resume is an effect under the recorded grant: changed
-                    # terms block before any lookup, adoption or retry could
-                    # spend. The fresh-dispatch branch enforces the same rule.
-                    try:
-                        if h.ticket_digest(self._ticket(scope)) \
-                                != scope["ticket_digest"]:
-                            blocked = "Ticket digest changed; scope blocked"
-                        elif h.git("rev-parse", "HEAD") \
-                                != scope["base_revision"]:
-                            blocked = "Baseline revision moved; scope blocked"
-                    except ValueError as exc:
-                        blocked = str(exc)
-                    if blocked is not None:
-                        tx.execute("UPDATE assignments SET state='blocked'"
-                                   " WHERE id=?", (assignment["id"],))
-                        self._note(tx, scope_id, assignment["generation"],
-                                   "unresolved", blocked)
-                    packet = None
-                else:
-                    self._fenced_answer(tx, scope, assignment)
-                    blocked = (f"Assignment is {assignment['state']}; no new"
-                               " launch")
+            elif assignment["state"] == "launched":
+                # The invoke already began: never launch again. Adoption
+                # re-validates the answer transactionally in _accept; a
+                # missing answer only refuses.
+                key = assignment["dispatch_key"]
+                launched = True
+            else:
+                self._fenced_answer(tx, scope, assignment)
+                blocked = (f"Assignment is {assignment['state']}; no new"
+                           " launch")
         if blocked is not None:
             raise ValueError(blocked)
-        if fresh and os.environ.get("ARCHFORGE_STEP_CRASH") == "intent":
+        if packet is not None and \
+                os.environ.get("ARCHFORGE_STEP_CRASH") == "intent":
             os._exit(70)
         adapter = ADAPTERS[scope["adapter"]](self.orch / f"adapter-{scope['adapter']}")
-        if fresh:
+        if packet is not None:
+            self._commit_launch(scope_id, assignment["id"], claim="",
+                                retry=False)
             return self._accept(scope_id, key, adapter.invoke(key, packet))
         record = adapter.lookup(key)
         if record is not None:
@@ -559,41 +756,19 @@ class Driver:
                            "lookup by the recorded dispatch key adopted the same"
                            " job with one reservation")
             return self._accept(scope_id, key, record, claim)
-        unresolved = None
-        with self._write() as tx:
-            row = tx.execute("SELECT * FROM assignments WHERE dispatch_key=?",
-                             (key,)).fetchone()
-            if row["retry_spent"]:
-                tx.execute("UPDATE assignments SET state='blocked' WHERE id=?",
-                           (row["id"],))
-                self._note(tx, scope_id, row["generation"], "unresolved",
-                           "unresolvable launch; repeated resume cannot launch"
-                           " again; operator abandonment required")
-                unresolved = ("Unresolvable launch: repeated resume cannot"
-                              " launch again; abandon the assignment or wait for"
-                              " the operator")
-            else:
-                attempt = self.orch / "attempts" / f"{scope_id}-{row['generation']}"
-                try:
-                    packet = json.loads((attempt / "packet.json").read_text(
-                        encoding="utf-8"))
-                    if _digest(_canon(packet)) != row["packet_digest"]:
-                        raise OSError("packet digest mismatch")
-                except OSError:
-                    tx.execute("UPDATE assignments SET state='blocked'"
-                               " WHERE id=?", (row["id"],))
-                    self._note(tx, scope_id, row["generation"], "unresolved",
-                               "original packet unavailable or altered;"
-                               " operator abandonment required")
-                    unresolved = ("Original packet unavailable or altered;"
-                                  " operator abandonment required")
-                else:
-                    tx.execute("UPDATE assignments SET retry_spent=1 WHERE"
-                                " id=?", (row["id"],))
-                    self._note(tx, scope_id, row["generation"], "retry",
-                               "bounded retry replaying the original packet")
-        if unresolved is not None:
-            raise ValueError(unresolved)
+        if launched:
+            raise ValueError("Launch in flight: the adapter was already"
+                             " invoked under this dispatch identity and its"
+                             " answer is awaited; step again once it"
+                             " records, or abandon the assignment to"
+                             " settle it")
+        gate = os.environ.get("ARCHFORGE_HOLD_RECOVERY_UNTIL")
+        if gate:
+            deadline = time.time() + 60.0
+            while not Path(gate).exists() and time.time() < deadline:
+                time.sleep(0.05)
+        packet = self._commit_launch(scope_id, assignment["id"], claim,
+                                     retry=True)
         return self._accept(scope_id, key, adapter.invoke(key, packet), claim)
 
     def _fenced_answer(self, conn, scope, assignment):
