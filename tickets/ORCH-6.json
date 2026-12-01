@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "ORCH-6",
+  "intent": "Close the two ORCH-5 follow-up findings without reopening evidence, launch-fencing or adoption semantics: place every new unkeyed attempt artifact in a namespace that cannot alias the historical flat scope-generation layout, and apply one active-ownership lifecycle consistently to new admission and conflict-only ready abandonment. Preserve all 231 existing tests, the original ORCH-4 evidence and inherited-conflict fixes, the 12 direct/lookup adoption cases, immutable dispatch-keyed packets and evidence, legacy packet recovery, readable status and settlement, one-charge recovery, bounded repairs, disjoint work, public Driver and CLI signatures, and the single-ticket fake-adapter boundary; deferred native adapters, multi-ticket scheduling, publication, intake, MCP and model-calling surfaces remain unchanged.",
+  "components": [
+    "orchestrator"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "ORCH-QUARANTINE-NAMESPACE": "Every newly written artifact for an assignment without a dispatch key is stored beneath attempts/unlaunched/assignment-<immutable database id>, a separate namespace from both dispatch-keyed attempts and every historical flat attempts/<scope>-<generation> path. A historical ORCH-4 marker at attempts/assignment-1/quarantined.json remains byte-for-byte unchanged when a later unlaunched assignment with database ID 1 is abandoned, even when its scope and paths are disjoint from the historical scope. The new quarantine journal reference points to the namespaced marker and retains the current scope, generation and null dispatch key. Existing historical artifacts are never migrated, rewritten or used as templates for new writes.",
+    "ORCH-OWNERSHIP-LIFECYCLE": "Admission and conflict-only ready abandonment use the same active-ownership rule: a reservation has an active owner only while its scope is running or paused and its newest assignment is neither completed nor abandoned. After one inherited conflicting ready owner is abandoned and the surviving owner completes, a subsequent grant for the same path succeeds even without stop permission; retained historical reservation rows alone do not fence it. A stopped ready scope whose reservation was released cannot be abandoned merely because another active scope subsequently acquired that path: abandonment refuses with the existing Nothing to abandon in state ready response and adds no settlement, quarantine or abandonment event. Genuine conflicting ready owners remain abandonable, unrelated ready abandonment remains refused, active overlapping grants remain refused, and disjoint work and all launch fencing remain unchanged."
+  },
+  "unknowns": [],
+  "checks": []
+}
