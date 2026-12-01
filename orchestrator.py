@@ -51,9 +51,12 @@ never admits new scopes at all: it is reconciliation-only.
 Every attempt artifact carries an immutable physical identity: a
 dispatch writes its packet under the dispatch key, acceptance writes
 evidence under the same key, and quarantine writes its marker under
-the dispatch key, or the assignment id for an attempt that carries
-none - never the operator scope name or generation, which a
-case-foldable volume aliases between distinct scopes. A retry of an
+the dispatch key, or beneath attempts/unlaunched/assignment-<id> for
+an attempt that carries none - never the operator scope name or
+generation, which a case-foldable volume aliases between distinct
+scopes, and never the historical flat attempts/<scope>-<generation>
+layout, which a fresh unlaunched assignment can alias by database id.
+A retry of an
 intent written by an older driver first tries the dispatch-key packet
 path and falls back to the historical scope-generation packet path,
 still verifying the recorded digest. Status stays available and
@@ -97,6 +100,19 @@ PACKET_CHECKS = ("ticket-digest", "baseline", "applied-paths", "usage")
 # instead of being read as proof that invocation never began. Rows
 # written before the marker keep 0 and their history is never rewritten.
 _LAUNCH_PROTOCOL = 2
+# One active-ownership rule, shared by new admission and by
+# conflict-only ready abandonment: a reservation has an active owner
+# only while its scope runs or pauses and the scope's newest assignment
+# has neither completed nor been abandoned. Reservation rows survive
+# that termination as audit history - they are never deleted on
+# abandonment or admission - but they no longer represent active
+# ownership, so retained rows alone cannot fence a later grant.
+_ACTIVE_OWNER_SQL = (
+    "SELECT r.path, s.scope_id FROM reservations r"
+    " JOIN scopes s ON s.scope_id=r.scope_id"
+    " JOIN assignments a ON a.id=(SELECT id FROM assignments"
+    " WHERE scope_id=s.scope_id ORDER BY generation DESC LIMIT 1)"
+    " WHERE s.state IN (?,?) AND a.state NOT IN (?,?)")
 
 
 def _canon(obj):
@@ -453,13 +469,9 @@ class Driver:
             raise ValueError(_unreadable_store(store)) from None
         try:
             conn.execute("PRAGMA busy_timeout=15000")
-            rows = conn.execute(
-                "SELECT r.path, s.scope_id FROM reservations r"
-                " JOIN scopes s ON s.scope_id=r.scope_id"
-                " JOIN assignments a ON a.id=(SELECT id FROM assignments"
-                " WHERE scope_id=s.scope_id ORDER BY generation DESC LIMIT 1)"
-                " WHERE s.state IN (?,?) AND a.state NOT IN (?,?)",
-                (*ACTIVE_STATES, "completed", "abandoned")).fetchall()
+            rows = conn.execute(_ACTIVE_OWNER_SQL,
+                                (*ACTIVE_STATES, "completed",
+                                 "abandoned")).fetchall()
             return sorted((row[1], row[0]) for row in rows)
         except sqlite3.Error:
             raise ValueError(_unreadable_store(store)) from None
@@ -474,15 +486,9 @@ class Driver:
         and it has a database, and every registered checkout-local store
         the legacy-store scan returns, without duplicates. Unrelated
         temporary override stores are never scanned."""
-        rows = tx.execute(
-            "SELECT r.path, s.scope_id FROM reservations r"
-            " JOIN scopes s ON s.scope_id=r.scope_id"
-            " JOIN assignments a ON a.id=(SELECT id FROM assignments"
-            " WHERE scope_id=s.scope_id ORDER BY generation DESC LIMIT 1)"
-            " WHERE s.state IN (?,?) AND a.state NOT IN (?,?)"
-            " AND s.scope_id<>?",
-            (*ACTIVE_STATES, "completed", "abandoned", exclude_scope)
-        ).fetchall()
+        rows = tx.execute(_ACTIVE_OWNER_SQL + " AND s.scope_id<>?",
+                          (*ACTIVE_STATES, "completed", "abandoned",
+                           exclude_scope)).fetchall()
         inventory = [(self.orch, row["scope_id"], row["path"])
                      for row in rows]
         peers = []
@@ -501,17 +507,29 @@ class Driver:
 
     def _ownership_conflict(self, tx, scope):
         """Deterministic refusal when another active owner holds a
-        reservation overlapping a path granted to this scope, in this
+        reservation overlapping a path this scope still holds, in this
         store or in the repository-canonical and registered
-        checkout-local stores. Legacy normalization applies to both
-        spellings so a stored docs. stays comparable instead of raising
-        before the conflict can be reported or abandoned. No new launch
-        is admitted while the conflict stands; abandoning one owner
-        resolves it, because the inventory excludes a newest abandoned
-        assignment."""
+        checkout-local stores. The compared paths are the checked
+        scope's actual reservation rows, ordered deterministically, not
+        the granted spelling list: a running or paused scope owns its
+        still-held reservations, while a scope outside the active
+        lifecycle - a stopped one whose stop released its reservations,
+        or a closed one - acquires no conflict-only abandonment
+        authority from a later owner of its former path. Legacy
+        normalization applies to both spellings so a stored docs. stays
+        comparable instead of raising before the conflict can be
+        reported or abandoned. No new launch is admitted while the
+        conflict stands; abandoning one owner resolves it, because the
+        newest-assignment rule removes that owner's reservations from
+        the inventory even though the rows remain."""
+        if scope["state"] not in ACTIVE_STATES:
+            return None
+        held_here = [row["path"] for row in tx.execute(
+            "SELECT path FROM reservations WHERE scope_id=?"
+            " ORDER BY path", (scope["scope_id"],)).fetchall()]
         for store, owner, held in self._ownership_inventory(
                 tx, scope["scope_id"]):
-            for path in json.loads(scope["paths"]):
+            for path in held_here:
                 if _overlaps(path, held, legacy=True):
                     return (f"Active ownership conflict: scope "
                             f"{scope['scope_id']} granted {path} overlaps"
@@ -658,11 +676,14 @@ class Driver:
                     " abandon those scopes with ARCHFORGE_ORCH_DIR set to"
                     " the legacy folder, then remove it; admissions that"
                     " could overlap unresolved legacy work are refused.")
-            held = list(tx.execute(
-                "SELECT r.path, r.scope_id FROM reservations r JOIN scopes s"
-                " ON s.scope_id=r.scope_id WHERE s.state IN (?,?)"
-                " AND r.scope_id<>?",
-                (*ACTIVE_STATES, scope_id)))
+            # Active ownership shares the newest-assignment rule: a
+            # reservation whose scope runs or pauses and whose newest
+            # assignment has not terminated still fences new grants,
+            # while retained rows of terminated assignments remain only
+            # audit history and never fence again.
+            held = list(tx.execute(_ACTIVE_OWNER_SQL + " AND r.scope_id<>?",
+                                   (*ACTIVE_STATES, "completed", "abandoned",
+                                    scope_id)))
             for path in paths:
                 clash = next((row for row in held
                               if _overlaps(path, row["path"])), None)
@@ -690,10 +711,19 @@ class Driver:
     def _attempt_dir(self, dispatch_key, assignment_id):
         """One immutable physical identity per attempt's artifacts: the
         dispatch key when the assignment carries one, else the immutable
-        assignment id - never the operator scope name or generation,
-        which a case-foldable volume aliases between distinct scopes."""
-        identity = dispatch_key or f"assignment-{assignment_id}"
-        return self.orch / "attempts" / identity
+        assignment id inside the nested ``unlaunched`` namespace - never
+        the operator scope name or generation, which a case-foldable
+        volume aliases between distinct scopes. The nested namespace is
+        what makes the keyless identity collision-free against history:
+        a flat ``assignment-<id>`` name can equal a historical
+        ``<scope>-<generation>`` path such as scope ``assignment``,
+        generation 1, while no historical flat marker can alias the
+        nested attempts/unlaunched path. Historical artifacts are never
+        migrated, copied, rewritten or used as templates."""
+        if dispatch_key:
+            return self.orch / "attempts" / dispatch_key
+        return (self.orch / "attempts" / "unlaunched"
+                / f"assignment-{assignment_id}")
 
     def _dispatch(self, conn, scope, assignment, ticket):
         packet = self._packet(scope, assignment, ticket)
@@ -1163,11 +1193,15 @@ class Driver:
             conflict = None
             if assignment["state"] == "ready":
                 # A ready assignment is abandonable only as the
-                # operator's settlement of an inherited ownership
-                # conflict: the inventory must find a real overlapping
-                # active owner. Unrelated ready scopes keep their
-                # refusal, and the normally zero reservation is charged
-                # as-is, never invented.
+                # operator's settlement of an active ownership
+                # conflict: the shared newest-assignment rule must find
+                # another active owner overlapping a path this scope
+                # still holds. A stopped ready scope has no active
+                # lifecycle and no held reservation, so a later owner
+                # of its former path cannot make it abandonable.
+                # Unrelated ready scopes keep their refusal, and the
+                # normally zero reservation is charged as-is, never
+                # invented.
                 conflict = self._ownership_conflict(tx, scope)
             if assignment["state"] not in ABANDONABLE_STATES \
                     and conflict is None:
@@ -1182,9 +1216,10 @@ class Driver:
                 self._note(tx, scope_id, assignment["generation"], "settled",
                            "conservative full reservation charged once")
             # Every newly written quarantine marker is keyed by the
-            # dispatch key, or the assignment id for an attempt that
-            # never got one; the historical scope-generation layout is
-            # readable history, never a template for new writes.
+            # dispatch key, or nested beneath attempts/unlaunched by the
+            # assignment id for an attempt that never got one; the
+            # historical scope-generation layout is readable history,
+            # never a template for new writes.
             attempt = self._attempt_dir(assignment["dispatch_key"],
                                         assignment["id"])
             attempt.mkdir(parents=True, exist_ok=True)
