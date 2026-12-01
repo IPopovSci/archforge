@@ -66,7 +66,7 @@ PACKET_CHECKS = ("ticket-digest", "baseline", "applied-paths", "usage")
 # instant before and during execution - is recognized as ambiguous
 # instead of being read as proof that invocation never began. Rows
 # written before the marker keep 0 and their history is never rewritten.
-LAUNCH_PROTOCOL = 2
+_LAUNCH_PROTOCOL = 2
 
 
 def _canon(obj):
@@ -560,7 +560,7 @@ class Driver:
         conn.execute("UPDATE assignments SET state='dispatched', dispatch_key=?,"
                      " reservation_tokens=?, packet_digest=?, launch_protocol=?"
                      " WHERE id=?",
-                     (key, reservation, _digest(canonical), LAUNCH_PROTOCOL,
+                     (key, reservation, _digest(canonical), _LAUNCH_PROTOCOL,
                       assignment["id"]))
         attempt = self.orch / "attempts" / f"{scope['scope_id']}-{assignment['generation']}"
         attempt.mkdir(parents=True, exist_ok=True)
@@ -741,7 +741,7 @@ class Driver:
                 failure = "Assignment changed before launch; no new launch"
             elif retry and row["claimant"] != claim:
                 failure = "Recovery claim was lost before retry"
-            elif row["launch_protocol"] != LAUNCH_PROTOCOL:
+            elif row["launch_protocol"] != _LAUNCH_PROTOCOL:
                 # Defensive: only a marked intent may reach the launch
                 # commit, so an unmarked row here means history was
                 # rewritten or misread; fail closed without invoking.
@@ -818,7 +818,7 @@ class Driver:
                     packet, key = self._dispatch(tx, scope, assignment,
                                                  self._ticket(scope))
             elif assignment["state"] in ("dispatched", "reconciling"):
-                if assignment["launch_protocol"] != LAUNCH_PROTOCOL:
+                if assignment["launch_protocol"] != _LAUNCH_PROTOCOL:
                     # An unmarked row was written by an earlier driver,
                     # whose identical state covered both the instant
                     # before and during execution: the outcome is
