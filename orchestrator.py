@@ -34,11 +34,34 @@ Windows a component ending in a dot or space is an ambiguous filesystem
 alias refused outright for new grants, while a reservation recorded
 before that rule is compared through the legacy filesystem identity its
 spelling folds to, so it keeps owning its subtree without blocking
-disjoint work. Admissions pause until the operator reconciles any linked
+disjoint work. Before every initial dispatch and before every retry
+launch commit, the driver also inventories the active reservations of
+other scopes in the selected store, the repository-canonical store and
+every registered checkout-local store: an overlapping active owner
+refuses the launch with no dispatch identity, packet, reservation charge
+or execution until the operator settles the conflict, while disjoint
+scopes keep dispatching; a conflicting ready assignment may be abandoned
+as that settlement, and unrelated ready assignments keep their refusal.
+Admissions pause until the operator reconciles any linked
 checkout that still holds active scopes in a pre-repair store, and every
 linked checkout's own store directory is recognized by location - on its
 first open, empty database included, as much as on later opens - and
 never admits new scopes at all: it is reconciliation-only.
+
+Every attempt artifact carries an immutable physical identity: a
+dispatch writes its packet under the dispatch key, acceptance writes
+evidence under the same key, and a quarantined attempt with no dispatch
+key uses the assignment id - never the operator scope name or
+generation, which a case-foldable volume aliases between distinct
+scopes. A retry of an intent written by an older driver first tries the
+dispatch-key packet path and falls back to the historical
+scope-generation packet path, still verifying the recorded digest;
+quarantine keeps the historical scope-generation location for keyed
+rows and the assignment id for unkeyed ones. Status stays available and
+adds a non-mutating evidence_error diagnostic when an assignment's
+recorded evidence reference is missing, unreadable, or binds a packet
+digest different from the assignment's record, so evidence collisions
+inherited from older drivers are surfaced rather than silently trusted.
 
 Deterministic fault injection for recovery tests: ARCHFORGE_STEP_CRASH
 =intent exits right after the dispatch intent commits;
@@ -125,7 +148,7 @@ def _norm(path, legacy=False):
     return os.path.normcase("/".join(parts)).replace("\\", "/")
 
 
-def _overlaps(new, held):
+def _overlaps(new, held, legacy=False):
     """Two granted paths overlap when one identity equals the other, one
     claims the subtree rooted at the other, or either is the repository
     root - so a directory or root reservation fences every path beneath
@@ -133,8 +156,11 @@ def _overlaps(new, held):
     validated with the strict identity; a held reservation recorded
     before the Windows alias rule is compared through its legacy
     filesystem identity, so an older docs. reservation still fences docs
-    and its subtree while disjoint paths stay admissible."""
-    new, held = _norm(new), _norm(held, legacy=True)
+    and its subtree while disjoint paths stay admissible. Inherited-owner
+    comparisons pass legacy=True so both spellings fold through the
+    legacy identity instead of raising: a stored docs. stays comparable
+    to docs/file.md before the conflict can be reported or abandoned."""
+    new, held = _norm(new, legacy=legacy), _norm(held, legacy=True)
     return (new == held or new == "" or held == ""
             or new.startswith(held + "/") or held.startswith(new + "/"))
 
@@ -396,6 +422,88 @@ class Driver:
             return None
         return None
 
+    def _active_reservations(self, store):
+        """Another store's active reservations as (scope_id, path) rows:
+        a scope in an active lifecycle state whose newest assignment has
+        not terminated still owns its reservations, ready, blocked and
+        uncertain assignments included. The scan is SQLite SELECTs only -
+        it never migrates, writes or creates a peer store - and an
+        unreadable or empty database simply holds no owners."""
+        try:
+            conn = sqlite3.connect(
+                (Path(store) / "store.db").as_uri() + "?mode=ro",
+                uri=True, timeout=15.0)
+        except sqlite3.Error:
+            return []
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            rows = conn.execute(
+                "SELECT r.path, s.scope_id FROM reservations r"
+                " JOIN scopes s ON s.scope_id=r.scope_id"
+                " JOIN assignments a ON a.id=(SELECT id FROM assignments"
+                " WHERE scope_id=s.scope_id ORDER BY generation DESC LIMIT 1)"
+                " WHERE s.state IN (?,?) AND a.state NOT IN (?,?)",
+                (*ACTIVE_STATES, "completed", "abandoned")).fetchall()
+            return sorted((row[1], row[0]) for row in rows)
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+
+    def _ownership_inventory(self, tx, exclude_scope):
+        """Active reservations as (store, scope_id, path) rows across
+        every store this driver must not launch into blindly: the
+        selected store without the scope being checked, the
+        repository-canonical store when a different override is selected
+        and it has a database, and every registered checkout-local store
+        the legacy-store scan returns, without duplicates. Unrelated
+        temporary override stores are never scanned."""
+        rows = tx.execute(
+            "SELECT r.path, s.scope_id FROM reservations r"
+            " JOIN scopes s ON s.scope_id=r.scope_id"
+            " JOIN assignments a ON a.id=(SELECT id FROM assignments"
+            " WHERE scope_id=s.scope_id ORDER BY generation DESC LIMIT 1)"
+            " WHERE s.state IN (?,?) AND a.state NOT IN (?,?)"
+            " AND s.scope_id<>?",
+            (*ACTIVE_STATES, "completed", "abandoned", exclude_scope)
+        ).fetchall()
+        inventory = [(self.orch, row["scope_id"], row["path"])
+                     for row in rows]
+        peers = []
+        canonical = self.repo / ".harness" / "orch"
+        if canonical != self.orch and (canonical / "store.db").is_file():
+            peers.append(canonical)
+        for store in self._legacy_stores():
+            if store != self.orch and store not in peers:
+                peers.append(store)
+        for store in sorted(peers):
+            inventory.extend((store, scope_id, path)
+                             for scope_id, path
+                             in self._active_reservations(store))
+        return sorted(inventory,
+                      key=lambda row: (str(row[0]), row[1], row[2]))
+
+    def _ownership_conflict(self, tx, scope):
+        """Deterministic refusal when another active owner holds a
+        reservation overlapping a path granted to this scope, in this
+        store or in the repository-canonical and registered
+        checkout-local stores. Legacy normalization applies to both
+        spellings so a stored docs. stays comparable instead of raising
+        before the conflict can be reported or abandoned. No new launch
+        is admitted while the conflict stands; abandoning one owner
+        resolves it, because the inventory excludes a newest abandoned
+        assignment."""
+        for store, owner, held in self._ownership_inventory(
+                tx, scope["scope_id"]):
+            for path in json.loads(scope["paths"]):
+                if _overlaps(path, held, legacy=True):
+                    return (f"Active ownership conflict: scope "
+                            f"{scope['scope_id']} granted {path} overlaps"
+                            f" active owner {owner}'s reservation {held}"
+                            f" in store {store}; no new launch is admitted"
+                            " until the conflict is resolved")
+        return None
+
     def _scope(self, conn, scope_id):
         row = conn.execute("SELECT * FROM scopes WHERE scope_id=?",
                            (scope_id,)).fetchone()
@@ -563,6 +671,14 @@ class Driver:
                        _digest(_canon(grant))[:16])
         return self.status(scope_id)
 
+    def _attempt_dir(self, dispatch_key, assignment_id):
+        """One immutable physical identity per attempt's artifacts: the
+        dispatch key when the assignment carries one, else the immutable
+        assignment id - never the operator scope name or generation,
+        which a case-foldable volume aliases between distinct scopes."""
+        identity = dispatch_key or f"assignment-{assignment_id}"
+        return self.orch / "attempts" / identity
+
     def _dispatch(self, conn, scope, assignment, ticket):
         packet = self._packet(scope, assignment, ticket)
         canonical = _canon(packet)
@@ -586,7 +702,11 @@ class Driver:
                      " WHERE id=?",
                      (key, reservation, _digest(canonical), _LAUNCH_PROTOCOL,
                       assignment["id"]))
-        attempt = self.orch / "attempts" / f"{scope['scope_id']}-{assignment['generation']}"
+        # The packet is written under the dispatch key, not the operator
+        # scope name or generation: case-distinct scopes can alias the
+        # same directory on a case-foldable volume, and the recorded
+        # journal reference must stay attributable to this exact attempt.
+        attempt = self._attempt_dir(key, assignment["id"])
         attempt.mkdir(parents=True, exist_ok=True)
         artifact = attempt / "packet.json"
         artifact.write_text(json.dumps(packet, indent=2, sort_keys=True),
@@ -712,7 +832,8 @@ class Driver:
                             usage.get("output"), int)
                         charged = (usage["input"] + usage["output"] if known
                                    else row["reservation_tokens"])
-                        attempt = self.orch / "attempts" / f"{scope_id}-{generation}"
+                        attempt = self._attempt_dir(row["dispatch_key"],
+                                                    row["id"])
                         attempt.mkdir(parents=True, exist_ok=True)
                         evidence = attempt / "evidence.json"
                         evidence.write_text(json.dumps(
@@ -791,10 +912,25 @@ class Driver:
                            " marker; no new launch")
             else:
                 failure = self._term_gate(tx, scope, row)
+            if failure is None:
+                # The inherited-ownership gate guards the launch commit
+                # too: a conflict inherited or created before this
+                # transaction creates no retry, execution or charge.
+                failure = self._ownership_conflict(tx, scope)
             if failure is None and retry:
-                attempt = self.orch / "attempts" / f"{scope_id}-{row['generation']}"
+                # A current intent writes its packet under the dispatch
+                # key; a row written by an earlier driver keeps its
+                # historical scope-generation packet path. The recorded
+                # digest is verified either way, and this fallback is for
+                # reads only.
+                packet_path = (self._attempt_dir(row["dispatch_key"],
+                                                 row["id"]) / "packet.json")
+                if not packet_path.is_file():
+                    packet_path = (self.orch / "attempts"
+                                   / f"{scope_id}-{row['generation']}"
+                                   / "packet.json")
                 try:
-                    packet = json.loads((attempt / "packet.json").read_text(
+                    packet = json.loads(packet_path.read_text(
                         encoding="utf-8"))
                     if _digest(_canon(packet)) != row["packet_digest"]:
                         raise OSError("packet digest mismatch")
@@ -856,6 +992,12 @@ class Driver:
                 blocked = "Action not granted: step"
             elif assignment["state"] == "ready":
                 blocked = self._term_gate(tx, scope, assignment)
+                if blocked is None:
+                    # An inherited overlapping reservation must not buy a
+                    # new launch: the ownership refusal commits nothing,
+                    # so no dispatch key, packet, reservation or charge
+                    # appears and no worker is invoked.
+                    blocked = self._ownership_conflict(tx, scope)
                 if blocked is None:
                     packet, key = self._dispatch(tx, scope, assignment,
                                                  self._ticket(scope))
@@ -1002,7 +1144,17 @@ class Driver:
             assignment = self._assignment(tx, scope_id)
             if assignment["state"] == "abandoned":
                 raise ValueError("Assignment is already abandoned")
-            if assignment["state"] not in ABANDONABLE_STATES:
+            conflict = None
+            if assignment["state"] == "ready":
+                # A ready assignment is abandonable only as the
+                # operator's settlement of an inherited ownership
+                # conflict: the inventory must find a real overlapping
+                # active owner. Unrelated ready scopes keep their
+                # refusal, and the normally zero reservation is charged
+                # as-is, never invented.
+                conflict = self._ownership_conflict(tx, scope)
+            if assignment["state"] not in ABANDONABLE_STATES \
+                    and conflict is None:
                 raise ValueError(f"Nothing to abandon in state "
                                  f"{assignment['state']}")
             tx.execute("UPDATE assignments SET state='abandoned' WHERE id=?",
@@ -1013,7 +1165,20 @@ class Driver:
                            (assignment["reservation_tokens"], assignment["id"]))
                 self._note(tx, scope_id, assignment["generation"], "settled",
                            "conservative full reservation charged once")
-            attempt = self.orch / "attempts" / f"{scope_id}-{assignment['generation']}"
+            if assignment["dispatch_key"]:
+                # Keyed rows keep the historical scope-generation
+                # quarantine layout: recorded journal references and
+                # readers of this store point there, so the marker's
+                # historical spelling is preserved rather than rewritten;
+                # packet and evidence identity still move to the dispatch
+                # key, and no compatibility copy is made.
+                attempt = (self.orch / "attempts"
+                           / f"{scope_id}-{assignment['generation']}")
+            else:
+                # A conflicting ready row has no dispatch key: its
+                # quarantine identity is the immutable assignment id, not
+                # the case-foldable operator scope name.
+                attempt = self._attempt_dir(None, assignment["id"])
             attempt.mkdir(parents=True, exist_ok=True)
             marker = attempt / "quarantined.json"
             marker.write_text(json.dumps(
@@ -1036,6 +1201,33 @@ class Driver:
         unknown = any(r["charged_tokens"] and not r["usage_known"] for r in rows)
         return rows, {"reserved": reserved, "charged": charged,
                       "cap": scope["cap_tokens"], "unknown": unknown}
+
+    def _evidence_error(self, assignment):
+        """Read-only diagnostic for the assignment's recorded evidence:
+        None when there is no reference, or when the referenced object
+        binds the recorded packet digest; otherwise a concise reason.
+        Never rewrites evidence, the packet digest, the assignment state
+        or the journal - a historical evidence file another driver's
+        layout overwrote is surfaced as a diagnostic, not silently
+        trusted."""
+        reference = assignment["evidence"]
+        if not reference:
+            return None
+        path = self.orch / reference
+        try:
+            content = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return (f"Evidence {reference} is unavailable or unreadable"
+                    f" ({exc.__class__.__name__})")
+        if not isinstance(content, dict):
+            return (f"Evidence {reference} is unavailable or unreadable"
+                    " (not a JSON object)")
+        bound = content.get("packet_digest")
+        if bound == assignment["packet_digest"]:
+            return None
+        shown = bound if isinstance(bound, str) and bound else "(absent)"
+        return (f"Evidence digest mismatch: {reference} binds {shown},"
+                f" assignment records {assignment['packet_digest']}")
 
     def status(self, scope_id=None):
         with self._read() as conn:
@@ -1071,7 +1263,9 @@ class Driver:
                         "usage_known": bool(assignment["usage_known"]),
                         "repair_count": assignment["repair_count"],
                         "retry_spent": assignment["retry_spent"],
-                        "evidence": assignment["evidence"]}),
+                        "evidence": assignment["evidence"],
+                        "evidence_error":
+                            self._evidence_error(assignment)}),
                     "spend": spend, "journal": journal}
 
 
