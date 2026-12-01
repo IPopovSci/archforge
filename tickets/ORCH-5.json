@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "ORCH-5",
+  "intent": "Close the four remaining ORCH-4 review findings without reopening its adoption semantics: make every newly written attempt artifact physically attributable to an immutable assignment or dispatch identity, report historical evidence whose packet binding differs from the assignment record, and prevent inherited overlapping active reservations from buying any new worker launch until an operator resolves the conflict. Preserve all 227 existing tests and the 12 passing direct/lookup adoption cases, current admission refusals, one-charge recovery, bounded repairs, legacy packet recovery, status and settlement, disjoint work, the public Driver and CLI signatures, and the single-ticket fake-adapter boundary; deferred native adapters, multi-ticket scheduling, publication, intake, MCP and model-calling surfaces remain unchanged.",
+  "components": [
+    "orchestrator"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "ORCH-EVIDENCE-IDENTITY": "Every new packet, evidence and quarantine artifact is stored beneath an immutable dispatch key, or the immutable assignment ID when no dispatch key exists, rather than a case-foldable operator scope name. Closing case-distinct Export and export scopes with disjoint paths leaves distinct packet and evidence references; rereading each original reference returns its own packet, recorded packet digest and answer. Retry of an artifact written by an older driver still reads its legacy scope-generation packet path and verifies its recorded digest. Status remains available and adds a non-mutating evidence_error diagnostic when referenced evidence is missing, unreadable, or has a packet_digest different from the assignment's recorded digest, including evidence collisions inherited from historical drivers.",
+    "ORCH-INHERITED-OWNERSHIP": "Before every initial dispatch and before every retry launch commit, detect any overlapping reservation held by another active owner in the same store or in the repository-canonical and registered checkout-local stores, using legacy-compatible path comparison. Active ownership follows the active scope lifecycle and excludes a newest completed or abandoned assignment. While such an inherited conflict exists, stepping either conflicting ready owner creates no dispatch, packet, charge or worker execution; a conflict found at retry admission likewise creates no new execution. Status stays readable and operator settlement stays available: a conflicting ready assignment may be abandoned without broadening abandonment for unrelated ready scopes, after which the remaining authorized owner can dispatch and close. An existing disjoint scope remains dispatchable as a control, and all current new-grant conflict refusals remain intact."
+  },
+  "unknowns": [],
+  "checks": []
+}

@@ -194,8 +194,9 @@ def test_dispatch_commits_intent_before_adapter_and_records_packet(tmp_path):
     assert HEXKEY.match(status["assignment"]["dispatch_key"])
     assert status["assignment"]["reservation_tokens"] > 0
     assert transitions(status) == ["granted", "dispatch intent", "launch"]
-    packet = json.loads((store / "attempts" / "intent-1" / "packet.json")
-                        .read_text(encoding="utf-8"))
+    packet_ref = next(row["artifact"] for row in status["journal"]
+                      if row["transition"] == "dispatch intent")
+    packet = json.loads((store / packet_ref).read_text(encoding="utf-8"))
     assert packet["ticket"]["id"] == "ORCH-2"
     assert packet["allowed_paths"] == PATHS
     assert packet["sizes"]["total"] > 0 and packet["omitted"]
@@ -214,8 +215,10 @@ def test_dispatch_commits_intent_before_adapter_and_records_packet(tmp_path):
     evidence = json.loads((green_store / done["assignment"]["evidence"])
                           .read_text(encoding="utf-8"))
     assert evidence["packet_digest"] == done["assignment"]["packet_digest"]
-    packet_file = json.loads((green_store / "attempts" / "green-1"
-                              / "packet.json").read_text(encoding="utf-8"))
+    packet_ref = next(row["artifact"] for row in done["journal"]
+                      if row["transition"] == "dispatch intent")
+    packet_file = json.loads((green_store / packet_ref).read_text(
+        encoding="utf-8"))
     assert len(json.dumps(packet_file, sort_keys=True,
                           separators=(",", ":"))) \
         < done["assignment"]["reservation_tokens"]
