@@ -225,13 +225,18 @@ def test_cross_store_inherited_conflict_blocks_until_settled(tmp_path,
     # ORCH-INHERITED-OWNERSHIP: the actual 8754cae driver leaves ready
     # owners of docs/file.md in the canonical and a fresh registered
     # checkout-local store. Neither owner may buy a launch, status stays
-    # readable, an unrelated ready abandonment keeps its refusal, and a
-    # disjoint control closes to prove there is no global lock. Abandoning
-    # one conflicting ready owner settles it, after which the other
+    # readable, an unrelated ready abandonment keeps its refusal, and the
+    # disjoint control really steps and closes while both owners are
+    # refused, proving there is no global lock. Abandoning one
+    # conflicting ready owner settles it, after which the other
     # dispatches and closes exactly once. The same store pair must also
     # not buy a retry: a current intent-only row whose retry admission
     # meets an overlapping ready owner refuses without an execution, and
-    # closes with one bounded retry once that owner is settled.
+    # closes with one bounded retry once that owner is settled. With
+    # every prior checkout owner abandoned, a fresh disjoint canonical
+    # scope must still fail closed when the disposable checkout database
+    # becomes unreadable: the step refuses with the named store instead
+    # of launching on an invisible inventory.
     repo = repo_fixture(tmp_path)
     linked = worktree_fixture(repo, tmp_path / "linked")
     try:
@@ -274,6 +279,12 @@ def test_cross_store_inherited_conflict_blocks_until_settled(tmp_path,
             assert status["spend"]["charged"] == 0
             assert [row["transition"] for row in status["journal"]] \
                 == ["granted"]
+        # The disjoint control steps and closes while both conflicting
+        # owners are still refused: the inventory fences only the
+        # overlapping path, never the whole store.
+        control = cli("step", "control", cwd=repo, env=home)
+        assert control["scope"]["state"] == "closed"
+        assert len(stamps(store)) == 1
         settled = cli("abandon", "second", cwd=linked, env=override)
         assert settled["assignment"]["state"] == "abandoned"
         assert settled["spend"]["charged"] == 0
@@ -285,7 +296,9 @@ def test_cross_store_inherited_conflict_blocks_until_settled(tmp_path,
         done = cli("step", "first", cwd=repo, env=home)
         assert done["scope"]["state"] == "closed"
         assert done["assignment"]["generation"] == 1
-        assert len(stamps(store)) == 1
+        # Two total executions: the control's plus first's own single
+        # launch.
+        assert len(stamps(store)) == 2
         first_status = cli("status", "first", cwd=repo, env=home)
         assert first_status["assignment"]["evidence_error"] is None
 
@@ -325,6 +338,27 @@ def test_cross_store_inherited_conflict_blocks_until_settled(tmp_path,
         assert done["assignment"]["generation"] == 1
         transitions = [row["transition"] for row in done["journal"]]
         assert transitions.count("retry") == 1
+        assert len(stamps(store)) == before + 1
+
+        # Unreadable peer fails closed: with both prior checkout owners
+        # abandoned, a fresh disjoint canonical scope is granted while
+        # the checkout database is still valid. Overwriting the
+        # disposable checkout store.db must refuse the step with a
+        # named store rather than an empty owner list.
+        grant(repo, home, scope="later", path="later/file.md",
+              ticket=repo / "ticket.json")
+        later = cli("status", "later", cwd=repo, env=home)
+        assert later["assignment"]["state"] == "ready"
+        (checkout / "store.db").write_bytes(b"this is not a database")
+        refused = cli("step", "later", cwd=repo, env=home, expect=1)
+        assert "Active ownership store unavailable" in refused["reason"]
+        assert str(checkout) in refused["reason"]
+        assert "no new launch" in refused["reason"]
+        unread = cli("status", "later", cwd=repo, env=home)
+        assert unread["assignment"]["state"] == "ready"
+        assert unread["assignment"]["generation"] == 1
+        assert unread["assignment"]["dispatch_key"] is None
+        assert unread["spend"]["charged"] == 0
         assert len(stamps(store)) == before + 1
     finally:
         worktree_teardown(repo, linked)

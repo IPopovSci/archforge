@@ -50,14 +50,13 @@ never admits new scopes at all: it is reconciliation-only.
 
 Every attempt artifact carries an immutable physical identity: a
 dispatch writes its packet under the dispatch key, acceptance writes
-evidence under the same key, and a quarantined attempt with no dispatch
-key uses the assignment id - never the operator scope name or
-generation, which a case-foldable volume aliases between distinct
-scopes. A retry of an intent written by an older driver first tries the
-dispatch-key packet path and falls back to the historical
-scope-generation packet path, still verifying the recorded digest;
-quarantine keeps the historical scope-generation location for keyed
-rows and the assignment id for unkeyed ones. Status stays available and
+evidence under the same key, and quarantine writes its marker under
+the dispatch key, or the assignment id for an attempt that carries
+none - never the operator scope name or generation, which a
+case-foldable volume aliases between distinct scopes. A retry of an
+intent written by an older driver first tries the dispatch-key packet
+path and falls back to the historical scope-generation packet path,
+still verifying the recorded digest. Status stays available and
 adds a non-mutating evidence_error diagnostic when an assignment's
 recorded evidence reference is missing, unreadable, or binds a packet
 digest different from the assignment's record, so evidence collisions
@@ -163,6 +162,17 @@ def _overlaps(new, held, legacy=False):
     new, held = _norm(new, legacy=legacy), _norm(held, legacy=True)
     return (new == held or new == "" or held == ""
             or new.startswith(held + "/") or held.startswith(new + "/"))
+
+
+def _unreadable_store(store):
+    """The fail-closed refusal for an ownership peer store selected into
+    the inventory whose database cannot be opened or queried: it names
+    the store and holds every launch rather than launching on an
+    invisible inventory."""
+    return ValueError(
+        f"Active ownership store unavailable: {Path(store) / 'store.db'}"
+        " cannot be opened or queried; no new launch is admitted until"
+        " the operator makes the ownership store readable")
 
 
 class FakeAdapter:
@@ -426,15 +436,21 @@ class Driver:
         """Another store's active reservations as (scope_id, path) rows:
         a scope in an active lifecycle state whose newest assignment has
         not terminated still owns its reservations, ready, blocked and
-        uncertain assignments included. The scan is SQLite SELECTs only -
-        it never migrates, writes or creates a peer store - and an
-        unreadable or empty database simply holds no owners."""
+        uncertain assignments included. The scan is SQLite read-only
+        SELECTs only - it never migrates, writes or creates a peer
+        store. A registered peer selected into the ownership inventory
+        fails closed: a database that cannot be opened or queried
+        raises the operator-facing refusal naming the store path
+        instead of returning an empty owner list, because launching
+        while an ownership store is unreadable could grant a path an
+        invisible active owner already holds; an empty database simply
+        holds no owners."""
+        path = Path(store) / "store.db"
         try:
-            conn = sqlite3.connect(
-                (Path(store) / "store.db").as_uri() + "?mode=ro",
-                uri=True, timeout=15.0)
+            conn = sqlite3.connect(path.as_uri() + "?mode=ro",
+                                   uri=True, timeout=15.0)
         except sqlite3.Error:
-            return []
+            raise ValueError(_unreadable_store(store)) from None
         try:
             conn.execute("PRAGMA busy_timeout=15000")
             rows = conn.execute(
@@ -446,7 +462,7 @@ class Driver:
                 (*ACTIVE_STATES, "completed", "abandoned")).fetchall()
             return sorted((row[1], row[0]) for row in rows)
         except sqlite3.Error:
-            return []
+            raise ValueError(_unreadable_store(store)) from None
         finally:
             conn.close()
 
@@ -1165,20 +1181,12 @@ class Driver:
                            (assignment["reservation_tokens"], assignment["id"]))
                 self._note(tx, scope_id, assignment["generation"], "settled",
                            "conservative full reservation charged once")
-            if assignment["dispatch_key"]:
-                # Keyed rows keep the historical scope-generation
-                # quarantine layout: recorded journal references and
-                # readers of this store point there, so the marker's
-                # historical spelling is preserved rather than rewritten;
-                # packet and evidence identity still move to the dispatch
-                # key, and no compatibility copy is made.
-                attempt = (self.orch / "attempts"
-                           / f"{scope_id}-{assignment['generation']}")
-            else:
-                # A conflicting ready row has no dispatch key: its
-                # quarantine identity is the immutable assignment id, not
-                # the case-foldable operator scope name.
-                attempt = self._attempt_dir(None, assignment["id"])
+            # Every newly written quarantine marker is keyed by the
+            # dispatch key, or the assignment id for an attempt that
+            # never got one; the historical scope-generation layout is
+            # readable history, never a template for new writes.
+            attempt = self._attempt_dir(assignment["dispatch_key"],
+                                        assignment["id"])
             attempt.mkdir(parents=True, exist_ok=True)
             marker = attempt / "quarantined.json"
             marker.write_text(json.dumps(

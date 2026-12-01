@@ -296,8 +296,11 @@ def test_recovery_claims_once_and_recovers_by_dispatch_key(tmp_path):
     assert abandoned["spend"]["unknown"] is True
     assert abandoned["assignment"]["charged_tokens"] == \
         abandoned["assignment"]["reservation_tokens"]
-    marker = lost_store / "attempts" / "lost-1" / "quarantined.json"
+    marker_ref = next(row["artifact"] for row in abandoned["journal"]
+                      if row["transition"] == "quarantined")
+    marker = lost_store / marker_ref
     assert json.loads(marker.read_text(encoding="utf-8"))["generation"] == 1
+    assert marker.parent.name == abandoned["assignment"]["dispatch_key"]
     twice = orch("abandon", "lost", env=lose_env, expect=1)
     assert "already abandoned" in twice["reason"]
     late = lost_store / "adapter-fake" / \
