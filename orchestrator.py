@@ -56,7 +56,11 @@ an attempt that carries none - never the operator scope name or
 generation, which a case-foldable volume aliases between distinct
 scopes, and never the historical flat attempts/<scope>-<generation>
 layout, which a fresh unlaunched assignment can alias by database id.
-A retry of an
+Quarantine markers are write-once: the marker is opened for creation
+only, so an occupied prescribed name is never truncated or rewritten -
+its bytes stay untouched, and the settlement journals a distinct
+quarantined-<uuid> marker in the same directory, the file actually
+written. A retry of an
 intent written by an older driver first tries the dispatch-key packet
 path and falls back to the historical scope-generation packet path,
 still verifying the recorded digest. Status stays available and
@@ -1219,15 +1223,30 @@ class Driver:
             # dispatch key, or nested beneath attempts/unlaunched by the
             # assignment id for an attempt that never got one; the
             # historical scope-generation layout is readable history,
-            # never a template for new writes.
+            # never a template for new writes. The write is
+            # create-only: the prescribed name is used just when it is
+            # free, an occupied name keeps its exact bytes untouched,
+            # and the settlement journals a distinct
+            # quarantined-<uuid> marker actually created beside it.
+            # Existence is never checked and nothing is ever truncated
+            # or rewritten - the exclusive open itself enforces
+            # write-once under concurrency, and the reference is
+            # journaled only after creation succeeded.
             attempt = self._attempt_dir(assignment["dispatch_key"],
                                         assignment["id"])
             attempt.mkdir(parents=True, exist_ok=True)
             marker = attempt / "quarantined.json"
-            marker.write_text(json.dumps(
-                {"scope": scope_id, "generation": assignment["generation"],
-                 "dispatch_key": assignment["dispatch_key"]},
-                indent=2, sort_keys=True), encoding="utf-8")
+            while True:
+                try:
+                    with marker.open("x", encoding="utf-8") as stream:
+                        stream.write(json.dumps(
+                            {"scope": scope_id,
+                             "generation": assignment["generation"],
+                             "dispatch_key": assignment["dispatch_key"]},
+                            indent=2, sort_keys=True))
+                    break
+                except FileExistsError:
+                    marker = attempt / f"quarantined-{uuid.uuid4().hex}.json"
             self._note(tx, scope_id, assignment["generation"], "quarantined",
                        "attempt artifacts preserved for audit",
                        str(marker.relative_to(self.orch)))

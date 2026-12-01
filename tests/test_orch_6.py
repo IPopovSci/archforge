@@ -16,6 +16,7 @@ test_admission_and_ready_abandonment_share_active_ownership.
 """
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -129,6 +130,45 @@ def journal_ref(status, transition):
                 if row["transition"] == transition)
 
 
+def block_and_settle(cwd, env, scope):
+    """Amend the ticket so the next step refuses and the assignment
+    blocks before dispatch, restore the original ticket bytes, then
+    abandon the blocked assignment; both steps must succeed."""
+    ticket = Path(cwd) / "ticket.json"
+    original = ticket.read_bytes()
+    updated = json.loads(original)
+    updated["intent"] += " Amended for the next operator decision."
+    ticket.write_text(json.dumps(updated), encoding="utf-8")
+    try:
+        refused = cli("step", scope, cwd=cwd, env=env, expect=1)
+        assert "Ticket digest changed" in refused["reason"]
+        return cli("abandon", scope, cwd=cwd, env=env)
+    finally:
+        ticket.write_bytes(original)
+
+
+def uuid_quarantine(store, first, settled, scope):
+    """Assert a second settlement in the first marker's directory kept
+    that marker byte for byte and quarantined into a distinct
+    uuid-suffixed marker naming the new scope, generation 1 and a null
+    dispatch key, distinct from the first marker on disk; return the
+    new normalized reference."""
+    first_ref, first_bytes = first
+    second_ref = journal_ref(settled, "quarantined")
+    second = second_ref.replace("\\", "/")
+    directory = first_ref.replace("\\", "/").rpartition("/")[0]
+    assert second != first_ref.replace("\\", "/")
+    assert re.fullmatch(rf"{re.escape(directory)}/"
+                        rf"quarantined-[0-9a-f]{{32}}\.json", second)
+    current = json.loads((store / second_ref).read_bytes())
+    assert current["scope"] == scope
+    assert current["generation"] == 1
+    assert current["dispatch_key"] is None
+    assert (store / first_ref).read_bytes() == first_bytes
+    assert not (store / first_ref).samefile(store / second_ref)
+    return second
+
+
 def test_unkeyed_quarantine_preserves_flat_historical_marker(tmp_path,
                                                              clean_env):
     # ORCH-QUARANTINE-NAMESPACE: the actual 63c5f98 driver leaves the
@@ -199,6 +239,71 @@ def test_unkeyed_quarantine_preserves_flat_historical_marker(tmp_path,
             historical_ref.replace("\\", "/")
     finally:
         worktree_teardown(repo, linked)
+
+    # Fresh database over retained candidate artifacts - all platforms:
+    # only the disposable store.db moves to a backup outside the store,
+    # so the durable attempts tree outlives the database and the second
+    # epoch assigns its unlaunched assignment id 1 again, occupying the
+    # first settlement's prescribed marker name. Exclusive creation
+    # keeps the first marker's exact bytes and journals a distinct
+    # uuid-suffixed marker for the second settlement.
+    repo = repo_fixture(tmp_path, "epochs")
+    store = repo / ".harness" / "orch"
+    env = plain_env()
+    grant(repo, env, scope="first", path="first.txt",
+          ticket=repo / "ticket.json")
+    first = block_and_settle(repo, env, "first")
+    first_ref = journal_ref(first, "quarantined")
+    assert first_ref.replace("\\", "/") == \
+        "attempts/unlaunched/assignment-1/quarantined.json"
+    first_marker = (first_ref, (store / first_ref).read_bytes())
+    first_json = json.loads(first_marker[1])
+    assert first_json["scope"] == "first"
+    assert first_json["generation"] == 1
+    assert first_json["dispatch_key"] is None
+    shutil.move(store / "store.db", tmp_path / "first-store.db")
+    grant(repo, env, scope="second", path="second.txt",
+          ticket=repo / "ticket.json")
+    uuid_quarantine(store, first_marker,
+                    block_and_settle(repo, env, "second"), "second")
+
+    # Continuous database with a historical backslash scope - Windows
+    # only, since only there does the historical flat driver's
+    # scope-generation name occupy the candidate's nested unlaunched
+    # directory through separator interpretation. export takes
+    # assignment id 1 first; the raw scope unlaunched\assignment then
+    # crashes and its generation-1 marker is written to exactly the
+    # nested prescribed path. Upgrading to the candidate, blocking
+    # export before dispatch and abandoning it must preserve those
+    # bytes and journal a distinct uuid-suffixed marker for export.
+    if os.name == "nt":
+        repo = repo_fixture(tmp_path, "backslash")
+        store = repo / ".harness" / "orch"
+        flat = past_source(tmp_path, OLD_FLAT_MARKER, "backslash")
+        old_env = plain_env(PYTHONPATH=str(ROOT))
+        flat_command = [sys.executable, str(flat)]
+        name = r"unlaunched\assignment"
+        grant(repo, old_env, scope="export", path="export.md",
+              ticket=repo / "ticket.json", command=flat_command)
+        grant(repo, old_env, scope=name, path="historical.md",
+              ticket=repo / "ticket.json", script="crash",
+              command=flat_command)
+        cli("step", name, cwd=repo, env=old_env, expect=70,
+            command=flat_command)
+        historical = cli("abandon", name, cwd=repo, env=old_env,
+                         command=flat_command)
+        historical_ref = journal_ref(historical, "quarantined")
+        assert historical_ref.replace("\\", "/") == \
+            "attempts/unlaunched/assignment-1/quarantined.json"
+        historical_marker = (historical_ref,
+                             (store / historical_ref).read_bytes())
+        historical_json = json.loads(historical_marker[1])
+        assert historical_json["scope"] == name
+        assert historical_json["generation"] == 1
+        assert historical_json["dispatch_key"] is not None
+        uuid_quarantine(store, historical_marker,
+                        block_and_settle(repo, plain_env(), "export"),
+                        "export")
 
 
 def test_admission_and_ready_abandonment_share_active_ownership(tmp_path,
