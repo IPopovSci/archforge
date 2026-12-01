@@ -22,15 +22,23 @@ adopted later, or abandoned by the operator. A changed ticket voids the
 grant wherever the caller stands and blocks durably; a caller whose
 checkout is not at the granted baseline is merely ineligible, commits
 nothing and leaves the assignment resumable. Every ordinary adoption
-re-checks those grant terms transactionally before it can journal
-recovery, charge or settle usage, record failure or replace the answer.
-Reservations compare one repository-relative path identity - dot
-segments, separator spellings and, where the filesystem folds case,
-letter case all collapse, and on Windows a component ending in a dot or
-space is an ambiguous filesystem alias refused outright - while
-admissions pause until the operator reconciles any linked checkout that
-still holds active scopes in a pre-repair store, and a recognized legacy
-checkout store never admits new scopes at all: it is reconciliation-only.
+re-checks those grant terms transactionally before any effect and once
+more after the worker answer's content is validated, so a grant that
+drifts while content is checked is a refusal rather than a repaired
+worker failure; worker-answer validation itself reads only the answer,
+and a recovery found by dispatch-key lookup is journaled only inside the
+transaction that actually accepts it. Reservations compare one
+repository-relative path identity - dot segments, separator spellings
+and, where the filesystem folds case, letter case all collapse. On
+Windows a component ending in a dot or space is an ambiguous filesystem
+alias refused outright for new grants, while a reservation recorded
+before that rule is compared through the legacy filesystem identity its
+spelling folds to, so it keeps owning its subtree without blocking
+disjoint work. Admissions pause until the operator reconciles any linked
+checkout that still holds active scopes in a pre-repair store, and every
+linked checkout's own store directory is recognized by location - on its
+first open, empty database included, as much as on later opens - and
+never admits new scopes at all: it is reconciliation-only.
 
 Deterministic fault injection for recovery tests: ARCHFORGE_STEP_CRASH
 =intent exits right after the dispatch intent commits;
@@ -84,26 +92,36 @@ def _lease():
         return 2.0
 
 
-def _norm(path):
+def _norm(path, legacy=False):
     """One repository-relative identity for reservation checks:
     separator spellings and dot segments collapse, and the filesystem
     decides letter case. The repository root normalizes to the empty
     identity, which fences every path. On Windows a component ending in
-    a dot or space names the same directory as the spelling without it,
-    so it is refused before admission can record anything rather than
-    being silently stripped into a different granted spelling."""
+    a dot or space names the same directory as the spelling without it.
+    Strict mode is the spelling every new grant must use: such an alias
+    is refused before admission can record anything rather than being
+    silently stripped into a different granted spelling. Legacy mode
+    exists only to compare a reservation recorded before that rule: it
+    strips the trailing dots and spaces each Windows component folds,
+    so an older alias reservation keeps its ownership through its real
+    filesystem identity without rewriting the stored spelling."""
     parts = [part for part in path.replace("\\", "/").split("/")
              if part not in ("", ".")]
     if ".." in parts:
         raise ValueError(f"Expected repository-relative paths: {path}")
     if os.name == "nt":
+        folded = []
         for part in parts:
             if part.endswith(".") or part.endswith(" "):
-                raise ValueError(
-                    f"Ambiguous Windows path alias: {path}: the component"
-                    f" {part!r} ends in a dot or space, which the"
-                    " filesystem folds into the same directory; grant the"
-                    " portable spelling instead")
+                if not legacy:
+                    raise ValueError(
+                        f"Ambiguous Windows path alias: {path}: the component"
+                        f" {part!r} ends in a dot or space, which the"
+                        " filesystem folds into the same directory; grant the"
+                        " portable spelling instead")
+                part = part.rstrip(". ")
+            folded.append(part)
+        parts = folded
     return os.path.normcase("/".join(parts)).replace("\\", "/")
 
 
@@ -111,8 +129,12 @@ def _overlaps(new, held):
     """Two granted paths overlap when one identity equals the other, one
     claims the subtree rooted at the other, or either is the repository
     root - so a directory or root reservation fences every path beneath
-    it, whatever spelling the grant used."""
-    new, held = _norm(new), _norm(held)
+    it, whatever spelling the grant used. The incoming path was already
+    validated with the strict identity; a held reservation recorded
+    before the Windows alias rule is compared through its legacy
+    filesystem identity, so an older docs. reservation still fences docs
+    and its subtree while disjoint paths stay admissible."""
+    new, held = _norm(new), _norm(held, legacy=True)
     return (new == held or new == "" or held == ""
             or new.startswith(held + "/") or held.startswith(new + "/"))
 
@@ -203,10 +225,6 @@ class Driver:
                      else self.repo / ".harness" / "orch")
         self.orch.mkdir(parents=True, exist_ok=True)
         self.db = self.orch / "store.db"
-        # Whether the store predates this driver: a linked-checkout store
-        # this driver did not create is a recognized legacy override and
-        # stays reconciliation-only (see _legacy_override_store).
-        self._store_preexisting = self.db.is_file()
         self._init_db()
 
     def _init_db(self):
@@ -347,14 +365,15 @@ class Driver:
             conn.close()
 
     def _legacy_override_store(self):
-        """Recognize a linked-checkout legacy override: the selected store
-        is not the repository-canonical store and equals some linked
-        checkout's own .harness/orch while predating this driver. Such a
-        store keeps every reconciliation operation but never admits a new
-        scope, so a path already reserved in the canonical store cannot
-        be granted a second time through a leftover override."""
-        if not self._store_preexisting or \
-                self.orch == self.repo / ".harness" / "orch":
+        """Recognize a linked-checkout override store by location alone:
+        the selected store is not the repository-canonical store and
+        equals some registered checkout's own .harness/orch, whether that
+        database predates this driver or this constructor has just created
+        it empty. Such a store keeps every reconciliation operation but
+        never admits a new scope, so a path already reserved in the
+        canonical store cannot be granted a second time through a
+        checkout-local override - not even a disjoint one."""
+        if self.orch == self.repo / ".harness" / "orch":
             return None
         for line in h.git("worktree", "list", "--porcelain").splitlines():
             if not line.startswith("worktree "):
@@ -475,6 +494,11 @@ class Driver:
         for path in paths:
             if Path(path).is_absolute() or ".." in Path(path).parts:
                 raise ValueError(f"Expected repository-relative paths: {path}")
+            # Every incoming spelling is validated with the strict identity
+            # before a scope or reservation can be inserted - including the
+            # first path in an empty store, where no held reservation would
+            # otherwise reach the comparison that checks it.
+            _norm(path)
         paths = sorted(set(paths))
         scope_id = scope_id or f"scope-{uuid.uuid4().hex[:8]}"
         if Path(scope_id).is_absolute() or "/" in scope_id:
@@ -574,14 +598,13 @@ class Driver:
         return packet, key
 
     def _check(self, scope, assignment, answer):
+        """Worker-answer content validation only: the applied paths must
+        stay inside the granted write set and the reported usage must fit
+        the reservation. This deliberately never reads the ticket or the
+        caller's HEAD again - the grant terms are observed solely by
+        _term_gate, so grant drift while content is checked can never be
+        misread as a defect in the worker's answer."""
         failures = []
-        try:
-            if h.ticket_digest(self._ticket(scope)) != scope["ticket_digest"]:
-                failures.append("ticket-digest")
-        except ValueError:
-            failures.append("ticket-digest")
-        if h.git("rev-parse", "HEAD") != scope["base_revision"]:
-            failures.append("baseline")
         applied = answer.get("applied")
         if not isinstance(applied, list) or not applied \
                 or not set(applied) <= set(json.loads(scope["paths"])):
@@ -593,15 +616,23 @@ class Driver:
             failures.append("usage")
         return failures
 
-    def _accept(self, scope_id, dispatch_key, answer, claim=""):
+    def _accept(self, scope_id, dispatch_key, answer, claim="",
+                recovered=False):
         """Bind one worker answer to its exact dispatch identity. Refusals
         that must persist a state change record it inside the transaction
         and surface after it commits, so a refusal never rolls back the
         durable evidence of why it refused. Cancelled and abandoned
         fencing is late-answer audit, not ordinary adoption, and keeps
         its own behavior; every ordinary adoption effect re-validates the
-        grant terms in the same transaction first."""
+        grant terms in the same transaction before the answer's content
+        is checked and once more after it - Git can advance while those
+        content checks run, so the final observation closes that interval
+        before either branch can act. ``recovered`` marks the
+        lookup-acceptance call alone: only such an answer, accepted after
+        ownership, both grant gates and the content checks, journals
+        recovery here; direct and retry invocations leave it false."""
         failure = None
+        failures = []
         with self._write() as tx:
             scope = self._scope(tx, scope_id)
             row = tx.execute("SELECT * FROM assignments WHERE dispatch_key=?",
@@ -631,7 +662,13 @@ class Driver:
                 failure = self._term_gate(tx, scope, row)
                 if failure is None:
                     failures = self._check(scope, row, answer)
-                    if failures:
+                    # The content check never reads the ticket or HEAD, so
+                    # Git could have advanced while it ran: this final
+                    # grant observation closes that interval before either
+                    # the repair or the success branch can produce any
+                    # effect.
+                    failure = self._term_gate(tx, scope, row)
+                    if failure is None and failures:
                         repair = row["repair_count"] + 1
                         reason = f"failed checks: {', '.join(failures)}"
                         if not row["settled"] and not row["charged_tokens"]:
@@ -668,7 +705,7 @@ class Driver:
                                        " worker")
                             failure = (f"Repair dispatched as generation "
                                        f"{generation + 1}: {reason}")
-                    else:
+                    elif failure is None:
                         usage = answer.get("usage")
                         known = isinstance(usage, dict) and isinstance(
                             usage.get("input"), int) and isinstance(
@@ -688,6 +725,11 @@ class Driver:
                                    (charged, int(known),
                                     str(evidence.relative_to(self.orch)),
                                     row["id"]))
+                        if recovered:
+                            self._note(tx, scope_id, generation, "recovered",
+                                       "lookup by the recorded dispatch key"
+                                       " adopted the same job with one"
+                                       " reservation")
                         self._note(tx, scope_id, generation, "completed",
                                    "answer bound to the exact dispatch identity"
                                    " after checks",
@@ -866,12 +908,12 @@ class Driver:
             return self._accept(scope_id, key, adapter.invoke(key, packet))
         record = adapter.lookup(key)
         if record is not None:
-            with self._write() as tx:
-                self._note(tx, scope_id, assignment["generation"], "recovered",
-                           "lookup by the recorded dispatch key adopted the same"
-                           " job with one reservation")
+            # Recovery is journaled only inside the transaction that
+            # accepts this answer: a refused or out-raced adopter adds
+            # no recovered event at all.
             return self._accept(scope_id, key, record,
-                                assignment["claimant"] if legacy else claim)
+                                assignment["claimant"] if legacy else claim,
+                                recovered=True)
         if legacy:
             raise ValueError(
                 "Ambiguous legacy dispatch: an earlier driver wrote this"

@@ -27,8 +27,8 @@ def env_for(store, **extra):
     return env
 
 
-def orch(op, *args, env, expect=0, cwd=None):
-    result = subprocess.run([*CLI, op, *args], cwd=cwd or ROOT,
+def orch(op, *args, env, expect=0, cwd=None, command=CLI):
+    result = subprocess.run([*command, op, *args], cwd=cwd or ROOT,
                             capture_output=True, encoding="utf-8",
                             errors="replace", env=env, timeout=180)
     assert result.returncode == expect, (result.returncode, result.stdout,
@@ -36,8 +36,8 @@ def orch(op, *args, env, expect=0, cwd=None):
     return json.loads(result.stdout)
 
 
-def dies(op, *args, env, code=70, cwd=None):
-    result = subprocess.run([*CLI, op, *args], cwd=cwd or ROOT, capture_output=True,
+def dies(op, *args, env, code=70, cwd=None, command=CLI):
+    result = subprocess.run([*command, op, *args], cwd=cwd or ROOT, capture_output=True,
                             encoding="utf-8", errors="replace", env=env,
                             timeout=180)
     assert result.returncode == code, (result.returncode, result.stdout,
@@ -46,7 +46,7 @@ def dies(op, *args, env, code=70, cwd=None):
 
 
 def start(env, *, scope=None, paths=PATHS, cap="50000", ticket=TICKET,
-          script="ok", actions=(), expect=0, cwd=None):
+          script="ok", actions=(), expect=0, cwd=None, command=CLI):
     args = ["--ticket", str(ticket), "--target-ref",
             "refs/archforge/integration-test", "--cap-tokens", cap]
     args += [f"--path={p}" for p in paths]
@@ -56,7 +56,8 @@ def start(env, *, scope=None, paths=PATHS, cap="50000", ticket=TICKET,
         args += ["--scope", scope]
     if script != "ok":
         args += ["--script", script]
-    return orch("start", *args, env=env, expect=expect, cwd=cwd)
+    return orch("start", *args, env=env, expect=expect, cwd=cwd,
+                command=command)
 
 
 def transitions(status):
@@ -718,13 +719,24 @@ def test_upgrade_detection_guards_overlapping_admissions(tmp_path):
     plain = {k: v for k, v in os.environ.items()
              if k != "ARCHFORGE_ORCH_DIR"}
     legacy = other / ".harness" / "orch"
-    old = {**plain, "ARCHFORGE_ORCH_DIR": str(legacy)}
+    # The checkout-local store is seeded with the actual pre-relocation
+    # driver, as the ORCH-3 tests do: the candidate recognizes a
+    # registered checkout's own store by location and refuses every start
+    # through it, so the historical state must come from the historical
+    # code that still admitted it.
+    pre_move = tmp_path / "e79c040-pre-relocation.py"
+    pre_move.write_bytes(subprocess.run(
+        ["git", "-C", str(ROOT), "show", "e79c040:orchestrator.py"],
+        check=True, capture_output=True).stdout)
+    history = [sys.executable, str(pre_move)]
+    old = {**plain, "ARCHFORGE_ORCH_DIR": str(legacy), "PYTHONPATH": str(ROOT)}
     path = "docs/legacy-probe.md"
     try:
         start(old, scope="legacy", paths=[path], cwd=other,
-              ticket=other / "tickets" / "ORCH-2.json")
+              ticket=other / "tickets" / "ORCH-2.json", command=history)
         dies("step", "legacy",
-             env={**old, "ARCHFORGE_STEP_CRASH": "intent"}, cwd=other)
+             env={**old, "ARCHFORGE_STEP_CRASH": "intent"}, cwd=other,
+             command=history)
         refused = start(plain, scope="fresh", paths=[path], cwd=repo,
                         ticket=repo / "tickets" / "ORCH-2.json", expect=1)
         assert "Legacy orchestration store" in refused["reason"]
