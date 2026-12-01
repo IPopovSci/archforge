@@ -8,20 +8,29 @@ and spends no model calls: the bundled fake adapter is the worker seam,
 and native adapter conformance is a later reviewed contract.
 
 A dispatch commits in two phases so one assignment launches at most one
-worker. The intent phase persists the dispatch identity, packet digest
-and reservation before anything is invoked; the launch phase re-reads
-the scope, the grant terms and the claim in its own transaction and only
-then marks the invocation begun. Recovery of an intent-only row may
-retry the launch; recovery of a begun row only adopts a recorded answer
-or refuses, so a slow or interrupted worker is never invoked twice. A
-changed ticket voids the grant wherever the caller stands and blocks
-durably; a caller whose checkout is not at the granted baseline is
-merely ineligible, commits nothing and leaves the assignment resumable.
+worker. The intent phase persists the dispatch identity, packet digest,
+reservation and the current launch-protocol marker before anything is
+invoked; the launch phase re-reads the scope, the grant terms and the
+claim in its own transaction and only then marks the invocation begun.
+Recovery of a marked intent-only row may retry the launch; recovery of a
+begun row only adopts a recorded answer or refuses, so a slow or
+interrupted worker is never invoked twice. An unmarked row written by an
+earlier driver proves nothing about whether its invocation began - the
+outcome is ambiguous, so the row is adoption-only whether that worker is
+still live or has exited, and a missing answer leaves it to be awaited,
+adopted later, or abandoned by the operator. A changed ticket voids the
+grant wherever the caller stands and blocks durably; a caller whose
+checkout is not at the granted baseline is merely ineligible, commits
+nothing and leaves the assignment resumable. Every ordinary adoption
+re-checks those grant terms transactionally before it can journal
+recovery, charge or settle usage, record failure or replace the answer.
 Reservations compare one repository-relative path identity - dot
 segments, separator spellings and, where the filesystem folds case,
-letter case all collapse - and admissions pause while any linked
-checkout still holds active scopes in a pre-repair store, until the
-operator reconciles it.
+letter case all collapse, and on Windows a component ending in a dot or
+space is an ambiguous filesystem alias refused outright - while
+admissions pause until the operator reconciles any linked checkout that
+still holds active scopes in a pre-repair store, and a recognized legacy
+checkout store never admits new scopes at all: it is reconciliation-only.
 
 Deterministic fault injection for recovery tests: ARCHFORGE_STEP_CRASH
 =intent exits right after the dispatch intent commits;
@@ -51,6 +60,13 @@ REPAIR_CEILING = 2
 OUT_ALLOWANCE = 1024
 FOLLOWUP_ALLOWANCE = 256
 PACKET_CHECKS = ("ticket-digest", "baseline", "applied-paths", "usage")
+# Positive protocol identity: every current dispatch stamps the launch
+# protocol it was written under, atomically with the dispatch intent, so
+# a row from an earlier driver - whose identical state covered both the
+# instant before and during execution - is recognized as ambiguous
+# instead of being read as proof that invocation never began. Rows
+# written before the marker keep 0 and their history is never rewritten.
+LAUNCH_PROTOCOL = 2
 
 
 def _canon(obj):
@@ -72,11 +88,22 @@ def _norm(path):
     """One repository-relative identity for reservation checks:
     separator spellings and dot segments collapse, and the filesystem
     decides letter case. The repository root normalizes to the empty
-    identity, which fences every path."""
+    identity, which fences every path. On Windows a component ending in
+    a dot or space names the same directory as the spelling without it,
+    so it is refused before admission can record anything rather than
+    being silently stripped into a different granted spelling."""
     parts = [part for part in path.replace("\\", "/").split("/")
              if part not in ("", ".")]
     if ".." in parts:
         raise ValueError(f"Expected repository-relative paths: {path}")
+    if os.name == "nt":
+        for part in parts:
+            if part.endswith(".") or part.endswith(" "):
+                raise ValueError(
+                    f"Ambiguous Windows path alias: {path}: the component"
+                    f" {part!r} ends in a dot or space, which the"
+                    " filesystem folds into the same directory; grant the"
+                    " portable spelling instead")
     return os.path.normcase("/".join(parts)).replace("\\", "/")
 
 
@@ -176,6 +203,10 @@ class Driver:
                      else self.repo / ".harness" / "orch")
         self.orch.mkdir(parents=True, exist_ok=True)
         self.db = self.orch / "store.db"
+        # Whether the store predates this driver: a linked-checkout store
+        # this driver did not create is a recognized legacy override and
+        # stays reconciliation-only (see _legacy_override_store).
+        self._store_preexisting = self.db.is_file()
         self._init_db()
 
     def _init_db(self):
@@ -203,6 +234,7 @@ class Driver:
                 repair_count INTEGER NOT NULL DEFAULT 0,
                 retry_spent INTEGER NOT NULL DEFAULT 0,
                 evidence TEXT NOT NULL DEFAULT '',
+                launch_protocol INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 UNIQUE(scope_id, generation));
             CREATE TABLE IF NOT EXISTS journal(
@@ -214,6 +246,23 @@ class Driver:
                 path TEXT NOT NULL, scope_id TEXT NOT NULL,
                 PRIMARY KEY (path, scope_id));
             """)
+            # Stores written by earlier drivers lack the launch-protocol
+            # column: add it in one serialized transaction, so two drivers
+            # opening the same old store concurrently migrate exactly once
+            # and no reader sees a half-migrated schema. Legacy rows keep
+            # their default 0; history is never rewritten.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {row[1] for row in conn.execute(
+                    "PRAGMA table_info(assignments)")}
+                if "launch_protocol" not in columns:
+                    conn.execute("ALTER TABLE assignments ADD COLUMN"
+                                 " launch_protocol INTEGER NOT NULL"
+                                 " DEFAULT 0")
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
         finally:
             conn.close()
 
@@ -296,6 +345,24 @@ class Driver:
             return sorted(row[0] for row in rows)
         finally:
             conn.close()
+
+    def _legacy_override_store(self):
+        """Recognize a linked-checkout legacy override: the selected store
+        is not the repository-canonical store and equals some linked
+        checkout's own .harness/orch while predating this driver. Such a
+        store keeps every reconciliation operation but never admits a new
+        scope, so a path already reserved in the canonical store cannot
+        be granted a second time through a leftover override."""
+        if not self._store_preexisting or \
+                self.orch == self.repo / ".harness" / "orch":
+            return None
+        for line in h.git("worktree", "list", "--porcelain").splitlines():
+            if not line.startswith("worktree "):
+                continue
+            checkout = Path(line[len("worktree "):].strip())
+            if self.orch == (checkout / ".harness" / "orch").resolve():
+                return self.orch
+        return None
 
     def _legacy_hint(self, scope_id):
         """Best-effort pointer to a stranded pre-repair scope; any scan
@@ -418,6 +485,12 @@ class Driver:
                             "path": str(ticket_path)},
                  "adapter": adapter, "actions": actions, "paths": paths,
                  "cap_tokens": cap_tokens, "entry": "cli"}
+        recognized = self._legacy_override_store()
+        if recognized is not None:
+            raise ValueError(
+                f"Legacy checkout store {recognized} cannot admit new"
+                " scopes: start new scopes through the canonical repository"
+                " store by removing the ARCHFORGE_ORCH_DIR override")
         with self._write() as tx:
             if tx.execute("SELECT 1 FROM scopes WHERE scope_id=?",
                            (scope_id,)).fetchone():
@@ -485,8 +558,10 @@ class Driver:
                              " grant")
         key = uuid.uuid4().hex
         conn.execute("UPDATE assignments SET state='dispatched', dispatch_key=?,"
-                     " reservation_tokens=?, packet_digest=? WHERE id=?",
-                     (key, reservation, _digest(canonical), assignment["id"]))
+                     " reservation_tokens=?, packet_digest=?, launch_protocol=?"
+                     " WHERE id=?",
+                     (key, reservation, _digest(canonical), LAUNCH_PROTOCOL,
+                      assignment["id"]))
         attempt = self.orch / "attempts" / f"{scope['scope_id']}-{assignment['generation']}"
         attempt.mkdir(parents=True, exist_ok=True)
         artifact = attempt / "packet.json"
@@ -522,7 +597,10 @@ class Driver:
         """Bind one worker answer to its exact dispatch identity. Refusals
         that must persist a state change record it inside the transaction
         and surface after it commits, so a refusal never rolls back the
-        durable evidence of why it refused."""
+        durable evidence of why it refused. Cancelled and abandoned
+        fencing is late-answer audit, not ordinary adoption, and keeps
+        its own behavior; every ordinary adoption effect re-validates the
+        grant terms in the same transaction first."""
         failure = None
         with self._write() as tx:
             scope = self._scope(tx, scope_id)
@@ -543,83 +621,93 @@ class Driver:
             elif row["state"] == "reconciling" and row["claimant"] != claim:
                 failure = "Recovery claim was lost before acceptance"
             else:
-                failures = self._check(scope, row, answer)
-                if failures:
-                    repair = row["repair_count"] + 1
-                    reason = f"failed checks: {', '.join(failures)}"
-                    if not row["settled"] and not row["charged_tokens"]:
-                        # A failed launch is a real launch: its untrusted
-                        # usage stays charged at the conservative reservation,
-                        # exactly as an abandonment would settle it.
-                        tx.execute("UPDATE assignments SET charged_tokens=?,"
-                                   " usage_known=0, settled=1 WHERE id=?",
-                                   (row["reservation_tokens"], row["id"]))
-                        self._note(tx, scope_id, generation, "settled",
-                                   "failed launch charged its conservative"
-                                   " reservation once")
-                    if repair > REPAIR_CEILING:
-                        tx.execute("UPDATE assignments SET state='blocked',"
-                                   " repair_count=? WHERE id=?",
-                                   (repair, row["id"]))
-                        self._note(tx, scope_id, generation, "unresolved",
-                                   f"{reason}; repair ceiling {REPAIR_CEILING}"
-                                   " reached, revised obligations require a new"
-                                   " grant")
-                        failure = ("Repair ceiling reached; a new grant is"
-                                    " required")
+                # Grant terms before any ordinary adoption effect: an
+                # ineligible caller commits nothing here, so the recorded
+                # answer, generation, reservation and spend stay exactly
+                # as they were and a checkout at the granted baseline can
+                # still adopt that answer once. Ticket drift retains its
+                # durable block; baseline drift refuses non-destructively
+                # instead of falling into the repair-generation path.
+                failure = self._term_gate(tx, scope, row)
+                if failure is None:
+                    failures = self._check(scope, row, answer)
+                    if failures:
+                        repair = row["repair_count"] + 1
+                        reason = f"failed checks: {', '.join(failures)}"
+                        if not row["settled"] and not row["charged_tokens"]:
+                            # A failed launch is a real launch: its untrusted
+                            # usage stays charged at the conservative reservation,
+                            # exactly as an abandonment would settle it.
+                            tx.execute("UPDATE assignments SET charged_tokens=?,"
+                                       " usage_known=0, settled=1 WHERE id=?",
+                                       (row["reservation_tokens"], row["id"]))
+                            self._note(tx, scope_id, generation, "settled",
+                                       "failed launch charged its conservative"
+                                       " reservation once")
+                        if repair > REPAIR_CEILING:
+                            tx.execute("UPDATE assignments SET state='blocked',"
+                                       " repair_count=? WHERE id=?",
+                                       (repair, row["id"]))
+                            self._note(tx, scope_id, generation, "unresolved",
+                                       f"{reason}; repair ceiling {REPAIR_CEILING}"
+                                       " reached, revised obligations require a new"
+                                       " grant")
+                            failure = ("Repair ceiling reached; a new grant is"
+                                        " required")
+                        else:
+                            tx.execute("UPDATE assignments SET state='failed',"
+                                       " repair_count=? WHERE id=?",
+                                       (repair, row["id"]))
+                            tx.execute("INSERT INTO assignments(scope_id, generation,"
+                                       " state, repair_count, created_at) VALUES"
+                                       " (?,?, 'ready', ?,?)",
+                                       (scope_id, generation + 1, repair,
+                                        time.time()))
+                            self._note(tx, scope_id, generation, "repair",
+                                       f"{reason}; bounded diagnostic returned to the"
+                                       " worker")
+                            failure = (f"Repair dispatched as generation "
+                                       f"{generation + 1}: {reason}")
                     else:
-                        tx.execute("UPDATE assignments SET state='failed',"
-                                   " repair_count=? WHERE id=?",
-                                   (repair, row["id"]))
-                        tx.execute("INSERT INTO assignments(scope_id, generation,"
-                                   " state, repair_count, created_at) VALUES"
-                                   " (?,?, 'ready', ?,?)",
-                                   (scope_id, generation + 1, repair,
-                                    time.time()))
-                        self._note(tx, scope_id, generation, "repair",
-                                   f"{reason}; bounded diagnostic returned to the"
-                                   " worker")
-                        failure = (f"Repair dispatched as generation "
-                                   f"{generation + 1}: {reason}")
-                else:
-                    usage = answer.get("usage")
-                    known = isinstance(usage, dict) and isinstance(
-                        usage.get("input"), int) and isinstance(
-                        usage.get("output"), int)
-                    charged = (usage["input"] + usage["output"] if known
-                               else row["reservation_tokens"])
-                    attempt = self.orch / "attempts" / f"{scope_id}-{generation}"
-                    attempt.mkdir(parents=True, exist_ok=True)
-                    evidence = attempt / "evidence.json"
-                    evidence.write_text(json.dumps(
-                        {"answer": answer, "checks": list(PACKET_CHECKS),
-                         "packet_digest": row["packet_digest"]},
-                        indent=2, sort_keys=True), encoding="utf-8")
-                    tx.execute("UPDATE assignments SET state='completed',"
-                               " charged_tokens=?, usage_known=?, evidence=?"
-                               " WHERE id=?",
-                               (charged, int(known),
-                                str(evidence.relative_to(self.orch)),
-                                row["id"]))
-                    self._note(tx, scope_id, generation, "completed",
-                               "answer bound to the exact dispatch identity"
-                               " after checks",
-                               str(evidence.relative_to(self.orch)))
-                    active = self._assignment(tx, scope_id)
-                    if active["state"] == "completed":
-                        tx.execute("UPDATE scopes SET state='closed' WHERE"
-                                   " scope_id=?", (scope_id,))
-                        self._note(tx, scope_id, generation, "scope closed",
-                                   "singleton scope complete")
+                        usage = answer.get("usage")
+                        known = isinstance(usage, dict) and isinstance(
+                            usage.get("input"), int) and isinstance(
+                            usage.get("output"), int)
+                        charged = (usage["input"] + usage["output"] if known
+                                   else row["reservation_tokens"])
+                        attempt = self.orch / "attempts" / f"{scope_id}-{generation}"
+                        attempt.mkdir(parents=True, exist_ok=True)
+                        evidence = attempt / "evidence.json"
+                        evidence.write_text(json.dumps(
+                            {"answer": answer, "checks": list(PACKET_CHECKS),
+                             "packet_digest": row["packet_digest"]},
+                            indent=2, sort_keys=True), encoding="utf-8")
+                        tx.execute("UPDATE assignments SET state='completed',"
+                                   " charged_tokens=?, usage_known=?, evidence=?"
+                                   " WHERE id=?",
+                                   (charged, int(known),
+                                    str(evidence.relative_to(self.orch)),
+                                    row["id"]))
+                        self._note(tx, scope_id, generation, "completed",
+                                   "answer bound to the exact dispatch identity"
+                                   " after checks",
+                                   str(evidence.relative_to(self.orch)))
+                        active = self._assignment(tx, scope_id)
+                        if active["state"] == "completed":
+                            tx.execute("UPDATE scopes SET state='closed' WHERE"
+                                       " scope_id=?", (scope_id,))
+                            self._note(tx, scope_id, generation, "scope closed",
+                                       "singleton scope complete")
         if failure is not None:
             raise ValueError(failure)
         return self.status(scope_id)
 
     def _claim(self, conn, scope, assignment, claim):
-        """Claim the recovery of an intent-committed assignment once per
-        lease: a concurrent claimant stands down without launching
+        """Claim the recovery of a marked intent-committed assignment once
+        per lease: a concurrent claimant stands down without launching
         anything. A begun launch is never claimed - its answer is adopted
-        or its launch is awaited."""
+        or its launch is awaited - and an unmarked legacy row is never
+        claimed at all (see step)."""
         if assignment["state"] == "reconciling" and assignment["claimant"] \
                 and assignment["claimant"] != claim \
                 and time.time() - (assignment["claimed_at"] or 0) < _lease():
@@ -636,9 +724,9 @@ class Driver:
     def _commit_launch(self, scope_id, row_id, claim, retry):
         """The launch commit: one transaction that re-reads the scope, the
         assignment and the grant terms and only then marks the invocation
-        begun. A stop, an abandonment, a ticket amendment, a lost claim
-        or an ineligible caller in the admission window can never coexist
-        with an adapter invocation."""
+        begun. A stop, an abandonment, a ticket amendment, a lost claim,
+        an ineligible caller in the admission window or an unmarked
+        legacy row can never coexist with an adapter invocation."""
         failure = None
         packet = None
         with self._write() as tx:
@@ -653,6 +741,12 @@ class Driver:
                 failure = "Assignment changed before launch; no new launch"
             elif retry and row["claimant"] != claim:
                 failure = "Recovery claim was lost before retry"
+            elif row["launch_protocol"] != LAUNCH_PROTOCOL:
+                # Defensive: only a marked intent may reach the launch
+                # commit, so an unmarked row here means history was
+                # rewritten or misread; fail closed without invoking.
+                failure = ("Assignment lacks the current launch-protocol"
+                           " marker; no new launch")
             else:
                 failure = self._term_gate(tx, scope, row)
             if failure is None and retry:
@@ -705,6 +799,7 @@ class Driver:
         key = None
         packet = None
         launched = False
+        legacy = False
         with self._write() as tx:
             scope = self._scope(tx, scope_id)
             assignment = self._assignment(tx, scope_id)
@@ -723,18 +818,38 @@ class Driver:
                     packet, key = self._dispatch(tx, scope, assignment,
                                                  self._ticket(scope))
             elif assignment["state"] in ("dispatched", "reconciling"):
-                # The invoke never began under this key: an ineligible
-                # caller leaves no claim behind, recovery is claimed once
-                # per lease, and the launch commit may still retry.
+                if assignment["launch_protocol"] != LAUNCH_PROTOCOL:
+                    # An unmarked row was written by an earlier driver,
+                    # whose identical state covered both the instant
+                    # before and during execution: the outcome is
+                    # ambiguous. Apply the grant terms, then adopt the
+                    # recorded answer if one exists, but never claim,
+                    # retry or invoke. A missing answer refuses without
+                    # changing assignment state, generation, spend or
+                    # journal, so a live old worker can still complete and
+                    # an exited unobservable worker stays abandonable.
+                    blocked = self._term_gate(tx, scope, assignment)
+                    if blocked is None:
+                        key = assignment["dispatch_key"]
+                        legacy = True
+                else:
+                    # A marked intent proves the invocation never began:
+                    # an ineligible caller leaves no claim behind,
+                    # recovery is claimed once per lease, and the launch
+                    # commit may still retry once.
+                    blocked = self._term_gate(tx, scope, assignment)
+                    if blocked is None:
+                        key = self._claim(tx, scope, assignment, claim)
+            elif assignment["state"] == "launched":
+                # The invoke already began under this key, whichever
+                # driver version wrote it: never launch again. Eligibility
+                # gates the caller before even the recovery journal note;
+                # adoption re-validates the answer transactionally in
+                # _accept; a missing answer only refuses.
                 blocked = self._term_gate(tx, scope, assignment)
                 if blocked is None:
-                    key = self._claim(tx, scope, assignment, claim)
-            elif assignment["state"] == "launched":
-                # The invoke already began: never launch again. Adoption
-                # re-validates the answer transactionally in _accept; a
-                # missing answer only refuses.
-                key = assignment["dispatch_key"]
-                launched = True
+                    key = assignment["dispatch_key"]
+                    launched = True
             else:
                 self._fenced_answer(tx, scope, assignment)
                 blocked = (f"Assignment is {assignment['state']}; no new"
@@ -755,7 +870,15 @@ class Driver:
                 self._note(tx, scope_id, assignment["generation"], "recovered",
                            "lookup by the recorded dispatch key adopted the same"
                            " job with one reservation")
-            return self._accept(scope_id, key, record, claim)
+            return self._accept(scope_id, key, record,
+                                assignment["claimant"] if legacy else claim)
+        if legacy:
+            raise ValueError(
+                "Ambiguous legacy dispatch: an earlier driver wrote this"
+                " state both before and during execution, so invocation"
+                " may have begun. Await the worker's answer and step again"
+                " to adopt it, or abandon the assignment to settle its"
+                " reservation")
         if launched:
             raise ValueError("Launch in flight: the adapter was already"
                              " invoked under this dispatch identity and its"
