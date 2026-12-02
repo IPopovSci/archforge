@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "ORCH-4",
+  "intent": "Close the four reproduced ORCH-3 defects without expanding the single-ticket slice: make grant validation and answer adoption one transactional decision, journal recovery only when that decision accepts an answer, recognize every checkout-rooted override by location from its first open, and validate new Windows paths without hiding ownership by pre-upgrade alias reservations. Preserve upgrade-safe recovery, one execution and one charge per dispatch, bounded worker-answer repairs, canonical reservations, operator abandonment and all prior acceptance behavior; native adapters, multi-ticket scheduling, model calls and other deferred surfaces remain out of scope.",
+  "components": [
+    "orchestrator"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "ORCH-ADOPTION-LINEARITY": "Ordinary answer adoption observes the scope, ticket and caller baseline through one authoritative grant gate inside the acceptance transaction. Worker-answer validation must not read the ticket or HEAD again and must contain only answer-content checks. A baseline move after lookup or after the grant gate cannot charge, settle, journal, fail or replace the recorded answer; the eligible checkout can later adopt it once. A ticket amendment observed by the grant gate durably blocks the original generation without charging or creating a repair. Only defects in the worker answer enter the bounded repair path.",
+    "ORCH-RECOVERY-JOURNAL": "A recovered transition is written only in the same transaction that successfully accepts an answer found by dispatch-key lookup, after ownership, grant and answer-content checks pass. Direct invocation acceptance has no recovery event. A refused caller, a caller that loses adoption to another process, and a rejected worker answer append no recovered event; concurrent adopters produce exactly one recovered event before completed and scope closed, with no event after closure.",
+    "ORCH-CANONICAL-STORE": "Every ARCHFORGE_ORCH_DIR location equal to a registered linked checkout's .harness/orch, other than the repository-canonical store, is reconciliation-only from its first open and every later open, whether or not store.db already exists. It cannot admit even a disjoint new scope and therefore cannot duplicate canonical ownership. Unrelated isolated override stores remain usable. The older upgrade fixture must seed its checkout-local database with the actual pre-relocation driver, not the current CLI, while retaining its reconciliation assertions.",
+    "ORCH-PATH-IDENTITY": "Validate every requested path before recording a scope or reservation, including the first path in an empty store; on Windows docs., trailing-space components and docs./nested.md are refused immediately. Comparison against a reservation written before the alias rule uses a legacy-compatible filesystem identity, so an existing docs. reservation still fences docs and its subtree but does not block disjoint elsewhere/file.md. New aliases are never silently rewritten into grants, and existing separator, dot-segment, root, case and non-Windows behavior remains unchanged."
+  },
+  "unknowns": [],
+  "checks": []
+}

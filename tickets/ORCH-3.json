@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "ORCH-3",
+  "intent": "Close four reproduced orchestration defects without expanding the single-ticket slice: versioned recovery across driver upgrades, non-destructive answer adoption from ineligible checkouts, canonical-only admission after legacy reconciliation, and one Windows path identity. Preserve the ORCH-2 fake-adapter, budget, closure and operator-abandonment behavior; native adapters, multi-ticket scheduling, model calls and other deferred surfaces remain out of scope.",
+  "components": [
+    "orchestrator"
+  ],
+  "actions": [
+    "fix_behavior"
+  ],
+  "requirements": {
+    "ORCH-UPGRADE-RECOVERY": "Every new dispatch persists a positive protocol version before invocation, and stores from earlier drivers migrate transactionally without rewriting their history. An earlier driver's dispatched or reconciling row is ambiguous: recovery may look up and adopt its recorded answer but must never claim a retry or invoke again, whether the old worker is live or has exited. A missing answer causes no replacement, charge or launch and leaves the row available for later adoption or operator abandonment, which settles its reservation once. Only a current-version intent whose invocation never began may use the bounded retry; a begun row remains adopt-or-refuse, with one real execution and one charge per dispatch.",
+    "ORCH-ADOPTION-GRANT": "Before ordinary answer adoption or closure can journal recovery, charge or settle usage, record failure, or create a replacement generation, the driver revalidates the scope, ticket and caller baseline in the same transaction. An ineligible caller commits nothing and leaves the recorded answer, generation, reservation and spend unchanged, so a checkout at the granted baseline can still adopt that exact answer once with one charge. Ticket drift blocks durably; baseline drift refuses non-destructively at every dispatch, recovery, adoption and closure effect.",
+    "ORCH-CANONICAL-STORE": "The repository-canonical store is the sole authority for new scope admission. A recognized checkout-rooted legacy store selected through ARCHFORGE_ORCH_DIR is limited to reconciliation operations and refuses start even after its old scopes are settled, so it cannot grant a path already reserved in the canonical store. Canonical admission still fails closed while another linked checkout's legacy store holds active scopes; unrelated isolated override stores remain usable.",
+    "ORCH-PATH-IDENTITY": "All reservations use one repository-relative path identity, preserving the existing separator, dot-segment, root and filesystem-case rules. On Windows, any path component ending in a dot or space is an ambiguous filesystem alias and is refused before a scope or reservation is recorded; in particular docs and docs. cannot both be granted. Disjoint portable paths remain grantable and non-Windows behavior is unchanged."
+  },
+  "unknowns": [],
+  "checks": []
+}
